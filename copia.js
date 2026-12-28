@@ -67,7 +67,7 @@ async function prepararCopia(anda, segue) {
 }
 function abrirCopia() {
   let c = null; const u = ultimaCopia();
-  const d = janela('Cópia de segurança', `<div id="cpCorpo" role="status"></div><p class="dica">Vão todos os registros do seu login, inclusive os das crianças cadastradas nele, em planilhas, e as fotos e PDFs. O que é do par não vai: cada um baixa a sua cópia.</p><p class="dica">O arquivo tem dados de saúde e não tem senha: guarde em lugar seguro.${u ? ` Última cópia: ${fmtData(isoLocal(new Date(u)))}.` : ''}</p>`, async (b, _, fim) => {
+  const d = janela('Cópia de segurança', `<div id="cpCorpo" role="status"></div><p class="dica">Vão todos os registros do seu login, inclusive os das crianças cadastradas nele, em planilhas, e as fotos e PDFs. O que é do cônjuge não vai: cada um baixa a sua cópia.</p><p class="dica">O arquivo tem dados de saúde e não tem senha: guarde em lugar seguro.${u ? ` Última cópia: ${fmtData(isoLocal(new Date(u)))}.` : ''}</p>`, async (b, _, fim) => {
     if ('denovo' in b.dataset) return preparar();
     if (!('guardar' in b.dataset)) return; baixar(`saude-${hoje()}.zip`, c.zip, 'application/zip'); b.disabled = true;
     await tentar(async () => { await ok(sb.from('perfis').update({ copia_em: 'now' }).eq('id', eu).select().single()); fim(); await atualizar(); toast('Cópia enviada para a pasta de downloads.'); }); b.disabled = false; // 'now': vale a hora do banco, não a do aparelho

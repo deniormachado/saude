@@ -91,21 +91,33 @@ function extrair(texto, nome) {
 const TIPOS_ARQ = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', heic: 'image/heic' };
 const jaNoSite = h => [...D.receitas, ...D.despesas, ...D.exames].some(r => [r.arquivo, r.comprovante_arquivo].some(a => a?.includes(h)));
 const andar = t => { CG.andando = t; const s = $('#cargaAnda'); if (t && s) s.textContent = t; else if (aba === 'carga') desenhar(); }; // enquanto anda, a tela mostra só o progresso
-async function lerPasta(lista) {
-  CG.docs = []; CG.fora = []; const vistos = new Set(), l = [...lista].sort((a, b) => a.name.localeCompare(b.name)); let i = 0;
+const caminho = f => f.caminho || f.webkitRelativePath || f.name;
+async function lerPasta(lista) { // soma ao que já está na lista: dá para escolher várias pastas, uma depois da outra
+  if (CG.andando) return; const antes = CG.docs.length, vistos = new Set(CG.docs.map(d => d.h)), l = [...lista].sort((a, b) => caminho(a).localeCompare(caminho(b))); let i = 0;
   for (const f of l) {
     andar(`Lendo ${++i} de ${l.length}`);
-    const mime = TIPOS_ARQ[f.name.split('.').pop().toLowerCase()], onde = f.webkitRelativePath || f.name;
+    const mime = TIPOS_ARQ[f.name.split('.').pop().toLowerCase()], onde = caminho(f);
     if (/^(\.|~\$|desktop\.ini|thumbs\.db)/i.test(f.name)) continue;
     if (!mime || !f.size) { CG.fora.push([onde, 'tipo de arquivo não aceito']); continue; } if (f.size > 26214400) { CG.fora.push([onde, 'arquivo grande demais']); continue; }
     try {
       const h = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await f.arrayBuffer()))].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 40);
-      if (vistos.has(h)) { CG.fora.push([onde, 'repetido na pasta']); continue; } vistos.add(h); if (jaNoSite(h)) { CG.fora.push([onde, 'já lançado']); continue; }
+      if (vistos.has(h)) { CG.fora.push([onde, 'repetido: já está na lista']); continue; } vistos.add(h); if (jaNoSite(h)) { CG.fora.push([onde, 'já lançado']); continue; }
       let texto = '', leu = ''; if (mime === 'application/pdf') try { texto = await textoPdf(f); if (texto.length < 30) leu = 'PDF digitalizado, sem texto para ler: preencha olhando o documento'; } catch (e) { console.warn(e); leu = e?.name === 'PasswordException' ? 'PDF com senha: não consegui ler' : 'Não consegui ler este PDF'; } else leu = 'Foto: preencha olhando o documento';
       CG.docs.push({ f: new File([f], f.name, { type: mime }), onde, h, leu, ...extrair(texto, f.name) });
     } catch (e) { console.warn(e); CG.fora.push([onde, 'não consegui abrir']); }
   }
-  andar(''); toast(`${plural(CG.docs.length, 'documento para conferir', 'documentos para conferir')}.`);
+  CG.fora = [...new Map(CG.fora.map(x => [x.join('|'), x])).values()];
+  const n = CG.docs.length - antes; andar(''); toast(antes ? `${plural(n, 'documento novo', 'documentos novos')} na lista. Total: ${CG.docs.length}.` : `${plural(n, 'documento para conferir', 'documentos para conferir')}.`);
+}
+async function abrirPastas(entradas) { // pastas arrastadas, com todas as subpastas
+  const l = [], abre = async e => {
+    if (e.name.startsWith('.')) return;
+    try {
+      if (e.isFile) { const f = await new Promise((r, x) => e.file(r, x)); f.caminho = e.fullPath.replace(/^\//, ''); l.push(f); return; }
+      const leitor = e.createReader(); for (;;) { const g = await new Promise((r, x) => leitor.readEntries(r, x)); if (!g.length) break; for (const x of g) await abre(x); } // o navegador entrega em partes
+    } catch (x) { console.warn(x); CG.fora.push([e.fullPath.replace(/^\//, ''), 'não consegui abrir']); }
+  };
+  for (const e of entradas) await abre(e); return l;
 }
 
 // ---------- conferir ----------
@@ -138,12 +150,13 @@ TELAS.carga = () => {
   const toque = matchMedia('(pointer:coarse)').matches, topo = `<div class="linha"><h2>Carga inicial</h2></div>`;
   if (CG.andando) return topo + `<div class="painel">${vazio(`<span id="cargaAnda" role="status">${CG.andando}</span>`)}</div>`;
   const fora = CG.fora.length ? `<details class="painel"><summary>Ficaram de fora (${CG.fora.length})</summary>${CG.fora.map(([o, m]) => `<div class="item"><div class="c">${esc(o)}<small>${esc(m)}</small></div></div>`).join('')}</details>` : '';
-  const escolha = `<div class="painel"><p style="margin-top:0">Escolha ${toque ? 'os arquivos' : 'a pasta do computador'} com receitas, notas e exames (PDF ou foto). O site identifica cada documento, preenche o que conseguir ler e mostra o que falta.</p><p class="dica">A leitura é feita no seu aparelho. Nada é enviado até você clicar em Lançar.${toque ? '' : ' O navegador pode falar em "fazer upload" da pasta: é só a permissão para ler.'}</p>
-    <input type="file" id="pasta" class="hidden" multiple ${toque ? 'accept="application/pdf,image/*"' : 'webkitdirectory'}><button class="btn primary" data-pasta>${toque ? 'Escolher arquivos' : 'Escolher pasta'}</button></div>`;
+  const campo = `<input type="file" id="pasta" class="hidden" multiple ${toque ? 'accept="application/pdf,image/*"' : 'webkitdirectory'}>`;
+  const escolha = `<div class="painel"><p style="margin-top:0">Escolha ${toque ? 'os arquivos' : 'uma pasta do computador'} com receitas, notas e exames (PDF ou foto).${toque ? '' : ' As subpastas entram junto. Para várias pastas, arraste todas para cá de uma vez ou adicione uma depois da outra.'} O site identifica cada documento, preenche o que conseguir ler e mostra o que falta.</p><p class="dica">A leitura é feita no seu aparelho. Nada é enviado até você clicar em Lançar.${toque ? '' : ' O navegador pode falar em "fazer upload" da pasta: é só a permissão para ler.'}</p>
+    ${campo}<button class="btn primary" data-pasta>${toque ? 'Escolher arquivos' : 'Escolher pasta'}</button></div>`;
   if (!CG.docs.length) return topo + escolha + fora;
   const vagos = CG.docs.some(d => CAMPOS_CARGA[d.tipo] && !d.c.pessoa_id);
-  return topo + `<div class="painel"><div class="linha" style="margin:0"><span id="cargaResumo">${resumoCarga()}</span><span class="sp"></span><button class="btn" data-pasta-nova>Outra pasta</button><button class="btn primary" data-lancar${prontos().length ? '' : ' disabled'}>Lançar ${prontos().length}</button></div>
-    <p class="dica">Confira cada um com o documento aberto: a leitura automática pode errar. O que ainda faltar vira pendência no site.</p>${vagos ? `<div class="linha" style="margin:0"><label for="cgTodos">Sem pessoa identificada são de</label><select id="cgTodos">${optar([['', '— escolha —'], ...D.pessoas.filter(meu).map(p => [p.id, p.nome])], '')}</select></div>` : ''}</div>` + CG.docs.map(cartao).join('') + fora;
+  return topo + `<div class="painel"><div class="linha" style="margin:0"><span id="cargaResumo">${resumoCarga()}</span><span class="sp"></span>${campo}<button class="btn" data-pasta-nova>Limpar lista</button><button class="btn" data-pasta>${toque ? 'Adicionar arquivos' : 'Adicionar pasta'}</button><button class="btn primary" data-lancar${prontos().length ? '' : ' disabled'}>Lançar ${prontos().length}</button></div>
+    <p class="dica">Confira cada um com o documento aberto: a leitura automática pode errar. O que ainda faltar vira pendência no site.${toque ? '' : ' Também dá para arrastar mais pastas para cá.'}</p>${vagos ? `<div class="linha" style="margin:0"><label for="cgTodos">Sem pessoa identificada são de</label><select id="cgTodos">${optar([['', '— escolha —'], ...D.pessoas.filter(meu).map(p => [p.id, p.nome])], '')}</select></div>` : ''}</div>` + CG.docs.map(cartao).join('') + fora;
 };
 
 // ---------- lançar ----------
@@ -177,7 +190,13 @@ $('#tela').addEventListener('change', e => {
 $('#tela').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;
   if ('pasta' in b.dataset) $('#pasta').click();
-  if ('pastaNova' in b.dataset && await confirmar('Escolher outra pasta?', 'O que ainda não foi lançado sai da lista.', 'Continuar')) { CG.docs = []; CG.fora = []; desenhar(); }
+  if ('pastaNova' in b.dataset && await confirmar('Limpar a lista?', 'O que ainda não foi lançado sai da lista. Os arquivos do computador não mudam.', 'Limpar')) { CG.docs = []; CG.fora = []; desenhar(); }
   if ('olhar' in b.dataset) { const u = URL.createObjectURL(CG.docs[b.dataset.olhar].f); window.open(u, '_blank', 'noopener'); setTimeout(() => URL.revokeObjectURL(u), 60000); }
   if ('lancar' in b.dataset) lancarTudo();
 });
+
+['dragover', 'drop'].forEach(t => document.addEventListener(t, async e => { // arrastar pastas ou arquivos para a tela da carga
+  if (aba !== 'carga' || !e.dataTransfer?.types.includes('Files')) return; e.preventDefault(); if (t !== 'drop' || CG.andando || $('dialog[open]')) return;
+  const itens = [...e.dataTransfer.items].map(i => i.webkitGetAsEntry?.()).filter(Boolean); if (!itens.length) return; // precisa ser lido já, antes de qualquer espera
+  andar('Abrindo as pastas'); const l = await abrirPastas(itens); CG.andando = ''; await lerPasta(l);
+}));

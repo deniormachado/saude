@@ -43,11 +43,11 @@ let eu = null, email = '', admin = false, aba = 'inicio';
 const V = { mes: hoje().slice(0, 7), dia: hoje(), quem: '', tipoMed: 'Pressão', pessoaMed: '', sub: 'despesas', filtro: 'todas', ano: hoje().slice(0, 4), subEx: 'evolucao', pessoaEx: '', exame: '' };
 const meu = r => r.dono === eu;
 const casal = () => D.casais.find(c => c.status === 'ativo');
-const nomePar = () => D.perfis.find(p => p.id !== eu)?.nome || 'Par';
+const nomePar = () => D.perfis.find(p => p.id !== eu)?.nome || 'Cônjuge';
 const pessoa = id => D.pessoas.find(p => p.id === id);
 const quem = r => pessoa(r.pessoa_id)?.nome || (meu(r) ? '' : nomePar());
 // criança: usa o login de quem a cadastrou; com a ficha compartilhada, os dois pais cuidam (o banco garante a mesma regra)
-const SEGUE = ['agenda', 'medicamentos', 'medicoes', 'exames'], CUIDA = ['agenda', 'medicamentos', 'medicoes']; // o que o par vê e o que ele também lança
+const SEGUE = ['agenda', 'medicamentos', 'medicoes', 'exames'], CUIDA = ['agenda', 'medicamentos', 'medicoes']; // o que o cônjuge vê e o que também lança
 const criancas = () => D.pessoas.filter(p => p.crianca), crianca = r => !!pessoa(r.pessoa_id)?.crianca, junta = p => !!p?.crianca && p.visibilidade === 'casal';
 const cuido = r => meu(r) || junta(pessoa(r.pessoa_id));
 const tagVis = r => crianca(r) && r.visibilidade === 'casal' ? '<span class="tag par">Casal</span>' : !meu(r) ? `<span class="tag par">${esc(nomePar())}</span>` : r.visibilidade === 'casal' ? '<span class="tag par">Casal</span>' : '';

@@ -3,7 +3,7 @@
 Site para organizar a saúde da família: agenda, remédios, medições, exames, fichas e documentos para o ressarcimento do auxílio-saúde do TJRS (Salus). Cada pessoa vê só os próprios dados; um casal pode vincular as contas e escolher, registro por registro, o que compartilhar.
 
 - `index.html` e `app.js`: página e lógica, sem etapa de montagem.
-- `carga.js`: carga inicial, que lê e confere os documentos de uma pasta do computador.
+- `carga.js`: carga inicial, que lê e confere os documentos de uma ou mais pastas do computador, com as subpastas.
 - `salus.js`: conferência entre a lista de pedidos do Salus e as despesas do site.
 - `copia.js`: cópia de segurança (dados e documentos em um arquivo .zip) e o lembrete semanal.
 - `banco/`: estrutura e regras de segurança do banco (Supabase), na ordem dos números.

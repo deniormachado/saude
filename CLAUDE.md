@@ -8,14 +8,15 @@ Site estático (GitHub Pages) + Supabase (projeto `saude`). Responder e escrever
 - Tela inicial: ícones grandes, escolhidos e ordenados por cada usuário (`ATALHOS` em `app.js`, `perfis.atalhos` no banco).
 - A segurança fica no banco (RLS). A chave publicável pode ficar no código; `service_role`, `sb_secret_`, senhas e dados pessoais, nunca.
 - Tudo o que vem do banco passa por `esc()` antes de ir para a tela, inclusive horários e listas. A página tem uma política de segurança (`Content-Security-Policy` em `index.html`): biblioteca ou endereço novo precisa entrar nela.
-- Criança (`pessoas.crianca`): sem e-mail próprio; os registros ficam no login de quem a cadastrou. Com a ficha compartilhada, o par vê agenda, remédios, medições e exames (`SEGUE`) e lança os três primeiros e as doses (`CUIDA`); o banco repete a regra (`privado.cuido`, gatilhos em `banco/007_crianca.sql`). Documentos e ressarcimento são só do login dela.
+- Criança (`pessoas.crianca`): sem e-mail próprio; os registros ficam no login de quem a cadastrou. Com a ficha compartilhada, o cônjuge vê agenda, remédios, medições e exames (`SEGUE`) e lança os três primeiros e as doses (`CUIDA`); o banco repete a regra (`privado.cuido`, gatilhos em `banco/007_crianca.sql`). Documentos e ressarcimento são só do login dela.
 - Desfazer o vínculo do casal volta tudo para "só eu" (gatilho `casal_mudou`).
 - Mudança no banco: novo arquivo numerado em `banco/`, incluído em `testes/base.mjs`, testado e só então aplicado.
 - Registro incompleto pode ser salvo; o que falta aparece como pendência, calculada no banco (`privado.pendencias_*`).
 - Fotos e PDFs: bucket privado `documentos`, só o dono abre. Foto é reduzida no aparelho antes de enviar.
 - Cópia de segurança: sai de `ENT` e de `D`; tabela nova precisa entrar em `PLANILHAS` (`copia.js`). O lembrete aparece 7 dias depois da última cópia (`perfis.copia_em`).
 - Prompt do Vera Health: sem nomes; o texto é só copiado pelo usuário, nunca enviado pelo site.
-- Carga inicial: a leitura (pdf.js, com assinatura conferida) é feita no aparelho; nada é enviado antes de "Lançar". O arquivo guardado leva o código do conteúdo no nome, para não lançar em dobro.
+- Na tela, a outra pessoa do casal é "cônjuge" (não "par").
+- Carga inicial: lê a pasta com as subpastas; cada pasta escolhida ou arrastada soma na lista. A leitura (pdf.js, com assinatura conferida) é feita no aparelho; nada é enviado antes de "Lançar". O arquivo guardado leva o código do conteúdo no nome, para não lançar em dobro.
 - Conferência com o Salus: não há exportação documentada; a leitura procura valor, data e situação em qualquer ordem. Nada muda sem confirmação.
 
 ## Regras do Salus/TJRS (conferidas em dezembro/2026)
