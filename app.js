@@ -1,0 +1,574 @@
+'use strict';
+// A chave publicável pode ficar aqui: quem protege os dados são as regras do banco (RLS).
+const erroLink = /error_code=/.test(location.hash + location.search); // link de entrada vencido ou já usado (lido antes de a biblioteca limpar o endereço)
+const sb = supabase.createClient('https://tebbbndncskkgufuktfi.supabase.co', 'sb_publishable_-Gi4PzoEC2USKmdYsYuD9w_NfncCIZo');
+
+// ---------- utilidades ----------
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const norm = s => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+const isoLocal = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const hoje = () => isoLocal(new Date());
+const fmtData = d => d ? d.slice(0, 10).split('-').reverse().join('/') : '';
+const fmtHora = t => new Date(t).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+const fmtDH = t => `${fmtData(isoLocal(new Date(t)))} às ${fmtHora(t)}`;
+const fmtR$ = v => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+const fmtN = v => Number(v).toLocaleString('pt-BR', v && Math.abs(v) < .01 ? { maximumSignificantDigits: 3 } : { maximumFractionDigits: 3 });
+const exato = v => Number(v).toLocaleString('pt-BR', { maximumFractionDigits: 10, useGrouping: false }); // para reeditar sem arredondar
+const idade = d => { const [y, m, x] = d.split('-').map(Number), h = new Date(); return h.getFullYear() - y - (h.getMonth() + 1 < m || (h.getMonth() + 1 === m && h.getDate() < x) ? 1 : 0); };
+const lerNum = s => { // aceita 1.234,56 · 1234,56 · 1234.56
+  s = String(s ?? '').replace(/R\$|\s/g, ''); if (!s) return null; if (/,.*[.,]/.test(s)) return NaN; // 1,234.56 é formato estrangeiro: melhor recusar que errar
+  if (s.includes(',') || /^[1-9]\d{0,2}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '').replace(',', '.'); // 1.234 é mil duzentos e trinta e quatro
+  return /^-?\d*\.?\d+$/.test(s) ? Number(s) : NaN;
+};
+const diasAte = d => Math.round((new Date(d + 'T12:00') - new Date(hoje() + 'T12:00')) / 864e5);
+const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
+function toast(t) { $$('.toast').forEach(x => x.remove()); const d = document.createElement('div'); d.className = 'toast'; d.setAttribute('role', 'status'); d.textContent = t; ($$('dialog[open]').at(-1) || document.body).append(d); // dentro da janela aberta, senão ela cobre o aviso
+  setTimeout(() => d.remove(), 4500); }
+const ERROS = [
+  [/update or delete on table/, 'Não dá para excluir: há outros registros ligados a este.'], [/foreign key/, 'O registro ligado a este não existe mais. Atualize a página.'],
+  [/row-level security|permission denied/, 'Você não tem permissão para fazer isso.'], [/doses_medicamento_id_data_horario_key/, 'Essa dose já foi registrada.'], [/casais_um_convite/, 'Você já tem um convite aguardando resposta.'], [/duplicate key/, 'Esse registro já existe.'],
+  [/check constraint|invalid input syntax|out of range|overflow/, 'Há um dado fora do formato aceito. Confira datas, horários e números.'], [/single JSON object|multiple \(or no\) rows/, 'Esse registro não existe mais. Atualize a página.'],
+  [/failed to fetch|networkerror|load failed/i, 'Sem conexão. Tente de novo.'], [/\bJWT\b|refresh token/i, 'Sua entrada venceu. Saia e entre de novo.'], [/rate limit|only request this/i, 'Muitos pedidos seguidos. Espere alguns minutos e tente de novo.'],
+  [/not authorized/i, 'O envio de e-mail do site ainda não está liberado para esse endereço.'], [/error sending/i, 'O e-mail não pôde ser enviado. Tente mais tarde.'], [/email address/i, 'E-mail inválido.'],
+  [/mime type|maximum allowed size/i, 'Use uma foto ou um PDF de até 10 MB.'], [/object not found/i, 'Arquivo não encontrado.'],
+];
+function explicar(e) { const m = e?.message || String(e); return ERROS.find(([r]) => r.test(m))?.[1] || m; }
+async function ok(p) { const { data, error } = await p; if (error) throw error; return data; }
+async function tentar(f) { try { return await f(); } catch (e) { console.error(e); toast(explicar(e)); } }
+
+// ---------- estado ----------
+const D = { pessoas: [], agenda: [], medicamentos: [], doses: [], medicoes: [], receitas: [], despesas: [], limites: [], exames: [], resultados: [], perfis: [], casais: [] };
+let eu = null, email = '', admin = false, aba = 'inicio';
+const V = { mes: hoje().slice(0, 7), dia: hoje(), quem: '', tipoMed: 'Pressão', pessoaMed: '', sub: 'despesas', filtro: 'todas', ano: hoje().slice(0, 4), subEx: 'evolucao', pessoaEx: '', exame: '' };
+const meu = r => r.dono === eu;
+const casal = () => D.casais.find(c => c.status === 'ativo');
+const nomePar = () => D.perfis.find(p => p.id !== eu)?.nome || 'Par';
+const pessoa = id => D.pessoas.find(p => p.id === id);
+const quem = r => pessoa(r.pessoa_id)?.nome || (meu(r) ? '' : nomePar());
+// criança: usa o login de quem a cadastrou; com a ficha compartilhada, os dois pais cuidam (o banco garante a mesma regra)
+const SEGUE = ['agenda', 'medicamentos', 'medicoes', 'exames'], CUIDA = ['agenda', 'medicamentos', 'medicoes']; // o que o par vê e o que ele também lança
+const criancas = () => D.pessoas.filter(p => p.crianca), crianca = r => !!pessoa(r.pessoa_id)?.crianca, junta = p => !!p?.crianca && p.visibilidade === 'casal';
+const cuido = r => meu(r) || junta(pessoa(r.pessoa_id));
+const tagVis = r => crianca(r) && r.visibilidade === 'casal' ? '<span class="tag par">Casal</span>' : !meu(r) ? `<span class="tag par">${esc(nomePar())}</span>` : r.visibilidade === 'casal' ? '<span class="tag par">Casal</span>' : '';
+
+async function todas(t, c, asc = false) { // o banco entrega no máximo 1000 linhas por vez: busca até acabar
+  const l = []; for (;;) { const r = await ok(sb.from(t).select('*').order(c, { ascending: asc }).order('id', { ascending: asc }).range(l.length, l.length + 999)); l.push(...r); if (r.length < 1000) return l; }
+}
+async function carregar() {
+  const q = todas, corte = new Date(); corte.setDate(corte.getDate() - 2); // só as doses de hoje aparecem na tela
+  const r = await Promise.all([q('pessoas', 'id', true), q('agenda', 'inicio'), q('medicamentos', 'nome', true),
+    ok(sb.from('doses').select('*').gte('data', isoLocal(corte)).order('id', { ascending: false }).limit(1000)),
+    q('medicoes', 'medido_em'), q('receitas_conferidas', 'id'), q('despesas_conferidas', 'id'), q('limites_salus', 'desde'),
+    q('exames', 'data'), q('exame_resultados', 'id'), q('perfis', 'nome', true), q('casais', 'id')]);
+  Object.keys(D).forEach((k, i) => D[k] = r[i]);
+  D.pessoas.sort((a, b) => meu(b) - meu(a)); D.agenda.reverse(); D.despesas.sort((a, b) => (b.data_despesa || '9').localeCompare(a.data_despesa || '9'));
+}
+const atualizar = async () => { await carregar(); desenhar(); };
+
+// ---------- formulários ----------
+const VIS = { c: 'visibilidade', r: 'Quem pode ver', t: 'vis' }, PES = { c: 'pessoa_id', r: 'Para quem', t: 'pessoa' }, OBS = { c: 'observacoes', r: 'Observações', t: 'area' };
+const direta = v => ['Consulta médica', 'Psicoterapia'].includes(v.categoria), copart = v => v.categoria === 'Coparticipação';
+const ENT = {
+  pessoas: { nome: 'ficha', campos: [
+    { c: 'nome', r: 'Nome', req: 1 }, { c: 'parentesco', r: 'Parentesco', t: 'sel', op: ['Eu', 'Cônjuge', 'Filho(a)', 'Pai/Mãe', 'Outro'] },
+    { c: 'crianca', r: 'É criança: usa este login, sem e-mail próprio. Com a ficha compartilhada, os dois pais veem e lançam a agenda, os remédios e as medições dela, e os dois veem os exames.', t: 'check', se: v => !['Eu', 'Cônjuge'].includes(v.parentesco) },
+    { c: 'nascimento', r: 'Nascimento', t: 'date' }, { c: 'sexo', r: 'Sexo', t: 'sel', op: ['', 'Feminino', 'Masculino'], d: 'Usado nas referências dos exames.' },
+    { c: 'salus', r: 'No Salus, esta pessoa é', t: 'sel', op: [['nao', 'Não está no meu auxílio-saúde'], ['titular', 'Titular'], ['dependente', 'Dependente']], d: 'Cônjuge que também recebe o auxílio-saúde não pode ser seu dependente.' },
+    { c: 'tipo_sanguineo', r: 'Tipo sanguíneo', t: 'sel', op: ['', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'] },
+    { c: 'alergias', r: 'Alergias', t: 'area' }, { c: 'condicoes', r: 'Doenças e condições', t: 'area' }, { c: 'cirurgias', r: 'Cirurgias e internações', t: 'area' },
+    { c: 'medicos', r: 'Médicos e telefones', t: 'area' }, { c: 'convenio', r: 'Convênio' }, { c: 'carteirinha', r: 'Número da carteirinha' },
+    { c: 'contato_emergencia', r: 'Contato de emergência', cheio: 1 }, OBS, VIS] },
+  agenda: { nome: 'compromisso', fem: 0, vis: 'casal', campos: [
+    { c: 'tipo', r: 'Tipo', t: 'sel', op: ['Consulta', 'Retorno', 'Psicoterapia', 'Exame', 'Vacina', 'Procedimento', 'Outro'] }, { c: 'titulo', r: 'Título', req: 1, ph: 'Ex.: Cardiologista' },
+    { c: 'inicio', r: 'Dia e hora', t: 'dh', req: 1 }, { c: 'situacao', r: 'Situação', t: 'sel', op: ['Agendado', 'Realizado', 'Cancelado'] }, PES,
+    { c: 'profissional', r: 'Profissional' }, { c: 'local', r: 'Local', cheio: 1 }, OBS, VIS] },
+  medicamentos: { nome: 'remédio', fem: 0, campos: [
+    { c: 'nome', r: 'Nome', req: 1 }, { c: 'dose', r: 'Dose', ph: 'Ex.: 50 mg, 1 comprimido' }, PES,
+    { c: 'horarios', r: 'Horários', t: 'horas', ph: '08:00, 20:00', d: 'Deixe vazio se for só quando precisar.' }, { c: 'dias_semana', r: 'Dias (nenhum marcado = todos)', t: 'dias' },
+    { c: 'qtd_por_dose', r: 'Unidades por dose', t: 'num', pad: 1, req: 1 }, { c: 'estoque', r: 'Unidades em casa', t: 'num' }, { c: 'alerta_dias', r: 'Avisar quando faltarem (dias)', t: 'num', pad: 7, req: 1 },
+    { c: 'inicio', r: 'Começo', t: 'date' }, { c: 'fim', r: 'Término', t: 'date' }, { c: 'uso_continuo', r: 'Uso contínuo', t: 'check' }, { c: 'ativo', r: 'Em uso', t: 'check', pad: true }, OBS, VIS] },
+  medicoes: { nome: 'medição', campos: [
+    { c: 'tipo', r: 'O que foi medido', t: 'sel', op: ['Pressão', 'Glicose', 'Peso', 'Temperatura', 'Batimentos', 'Saturação'] }, PES,
+    { c: 'valor', r: 'Valor (na pressão, a máxima)', t: 'num', req: 1 }, { c: 'valor2', r: 'Mínima', t: 'num', req: 1, se: v => v.tipo === 'Pressão' }, { c: 'medido_em', r: 'Quando', t: 'dh', req: 1 }, OBS, VIS] },
+  receitas: { nome: 'receita', view: 'receitas_conferidas', campos: [
+    { c: 'tipo', r: 'Documento', t: 'sel', op: ['Receita', 'Laudo', 'Requisição'] }, PES, { c: 'data_emissao', r: 'Data de emissão', t: 'date' }, { c: 'profissional', r: 'Profissional' },
+    { c: 'registro', r: 'CRM ou CRO' }, { c: 'itens', r: 'O que foi prescrito', t: 'area', ph: 'Remédios, vacina, exame ou procedimento' }, { c: 'arquivo', r: 'Foto ou PDF', t: 'file' },
+    { s: 'Conferir no documento' }, { c: 'em_nome_ok', r: 'Está em nome do paciente', t: 'check' }, { c: 'legivel_ok', r: 'Data e nomes estão legíveis', t: 'check' },
+    { c: 'uso_continuo', r: 'Indica expressamente uso contínuo ou por tempo indeterminado (vale 12 meses)', t: 'check' }, OBS, VIS] },
+  despesas: { nome: 'despesa', view: 'despesas_conferidas', campos: [
+    { c: 'categoria', r: 'Tipo de despesa', t: 'sel', op: ['Medicamento', 'Vacina', 'Consulta médica', 'Psicoterapia', 'Exame laboratorial', 'Procedimento ambulatorial', 'Serviço hospitalar', 'Coparticipação'] }, PES,
+    { c: 'descricao', r: 'Descrição', req: 1, cheio: 1 }, { c: 'receita_id', r: 'Receita ou requisição', t: 'receita', cheio: 1, se: v => !direta(v) && !copart(v) },
+    { s: 'Documento fiscal' }, { c: 'comprovante_tipo', r: 'Documento', t: 'sel', op: ['', 'Nota fiscal', 'Receita Saúde', 'Boleto ou extrato'] }, { c: 'comprovante_numero', r: 'Número', se: v => !copart(v) },
+    { c: 'fornecedor', r: 'Quem emitiu', ph: 'Farmácia, clínica, profissional' }, { c: 'data_despesa', r: 'Data do documento', t: 'date' }, { c: 'valor', r: 'Valor pago (R$)', t: 'num' },
+    { c: 'comprovante_arquivo', r: 'Foto ou PDF do documento', t: 'file' }, { c: 'pagamento_arquivo', r: 'Comprovante de pagamento', t: 'file', se: copart },
+    { s: 'Conferir no documento' }, { c: 'cpf_ok', r: 'Tem o CPF do beneficiário', t: 'check', se: v => !copart(v) }, { c: 'exclusiva_ok', r: 'Tem só os medicamentos da receita, sem outros itens', t: 'check', se: v => v.categoria === 'Medicamento' },
+    { c: 'servico_ok', r: 'Especifica o serviço prestado', t: 'check', se: direta }, { c: 'requisitos_ok', r: 'Feito ou comprado no Brasil, sem fim estético e não pago pelo plano (remédio: com registro na Anvisa)', t: 'check' },
+    { s: 'Ressarcimento no Salus' }, { c: 'situacao', r: 'Situação', t: 'sel', op: ['A enviar', 'Enviada', 'Devolvida', 'Aprovada', 'Paga', 'Indeferida', 'Não pedir'] }, { c: 'data_envio', r: 'Enviada em', t: 'date' },
+    { c: 'valor_pago', r: 'Valor recebido (R$)', t: 'num' }, { c: 'data_pagamento', r: 'Recebido em', t: 'date' }, OBS, VIS] },
+  limites_salus: { nome: 'limite mensal', fem: 0, campos: [
+    { c: 'desde', r: 'Vale a partir do mês', t: 'mes', req: 1 }, { c: 'limite_mensal', r: 'Total mensal autorizado (R$)', t: 'num', req: 1, d: 'No Salus: Solicitações, Mensalidade, Nova Solicitação, Descritivo Cálculo.' },
+    { c: 'mensalidades', r: 'Já usado com plano de saúde (R$)', t: 'num', pad: 0, req: 1 }] },
+  exames: { nome: 'exame', fem: 0, campos: [
+    { c: 'titulo', r: 'Nome', req: 1, ph: 'Ex.: Hemograma e glicose' }, { c: 'tipo', r: 'Tipo', t: 'sel', op: ['Laboratorial', 'Imagem', 'Outro'] }, { ...PES, req: 1 }, { c: 'data', r: 'Data da coleta ou do exame', t: 'date', req: 1 },
+    { c: 'laboratorio', r: 'Laboratório ou clínica' }, { c: 'profissional', r: 'Quem pediu' }, { c: 'arquivo', r: 'Foto ou PDF', t: 'file' },
+    { c: '_res', r: 'Resultados, um por linha: nome; valor; unidade; referência', t: 'area', ph: 'Glicose; 92; mg/dL; 70-99\nLDL; 128; mg/dL; até 130\nHDL; 45; mg/dL; acima de 40\nAnti-HBs; Reagente', d: 'Use sempre o mesmo nome para o histórico se juntar.' },
+    { c: 'laudo', r: 'Conclusão do laudo', t: 'area' }, OBS, VIS] },
+};
+const optar = (op, v) => op.map(o => { const [k, r] = Array.isArray(o) ? o : [o, o || '—']; return `<option value="${esc(k)}"${String(v ?? '') === String(k) ? ' selected' : ''}>${esc(r)}</option>`; }).join('');
+const rotReceita = r => `${r.tipo} de ${fmtData(r.data_emissao) || 'sem data'} · ${quem(r) || 'sem pessoa'} · ${(r.itens || r.profissional || '').slice(0, 50)}`;
+const opReceitas = v => optar([['', '— escolha —'], ...D.receitas.filter(meu).map(r => [r.id, rotReceita(r)])], v);
+
+function abrirForm(ent, reg = null, preset = {}, aoSalvar) {
+  const E = ENT[ent], dono = !reg || meu(reg), cuida = dono || (CUIDA.includes(ent) && cuido(reg)), pode = cuida || ent === 'agenda';
+  const minhas = D.pessoas.filter(p => meu(p) || (!reg && p.crianca && CUIDA.includes(ent))), v0 = reg ? { ...reg } : { pessoa_id: minhas[0]?.id, visibilidade: E.vis && casal() ? E.vis : 'eu', ...preset };
+  if (ent === 'exames' && reg) v0._res = D.resultados.filter(r => r.exame_id === reg.id).sort((a, b) => a.id - b.id).map(linhaRes).join('\n');
+  const dlg = document.createElement('dialog'), id = 'f' + Math.random().toString(36).slice(2, 7);
+  const campo = k => {
+    if (k.s) return `<div class="sec">${k.s}</div>`;
+    if (!dono && ['pessoa_id', 'visibilidade'].includes(k.c)) return '';
+    if (k.t === 'vis' && !casal() && v0.visibilidade !== 'casal') return '';
+    const i = `${id}_${k.c}`, a = `id="${i}" name="${k.c}"${k.ph ? ` placeholder="${esc(k.ph)}"` : ''}`, v = v0[k.c] ?? (reg ? '' : k.pad ?? '');
+    let h, cls = k.t === 'area' || k.cheio ? 'f full' : 'f';
+    if (!dono && k.t === 'file') h = `<div>${v ? 'Guardado. Só quem enviou pode abrir.' : 'Sem arquivo'}</div>`;
+    else if (!dono && k.t === 'receita') { const r = D.receitas.find(x => x.id === v); h = `<div>${r ? esc(rotReceita(r)) : v ? 'Não foi compartilhada com você' : 'Nenhuma'}</div>`; }
+    else switch (k.t) {
+      case 'area': h = `<textarea ${a}>${esc(v)}</textarea>`; break;
+      case 'sel': h = `<select ${a}>${optar(k.op, v)}</select>`; break;
+      case 'pessoa': h = `<select ${a}>${optar([['', '— escolha —'], ...minhas.map(p => [p.id, p.nome])], v)}</select>`; break;
+      case 'receita': h = `<select ${a}>${opReceitas(v)}</select><div><button type="button" class="btn small" data-novarec>+ Cadastrar receita</button></div>`; break;
+      case 'vis': h = `<select ${a}>${optar([['eu', 'Só eu'], ['casal', `Eu e ${nomePar()}`]], v)}</select>`; break;
+      case 'date': h = `<input type="date" ${a} value="${esc(v)}">`; break;
+      case 'mes': h = `<input type="month" ${a} value="${esc(String(v || hoje()).slice(0, 7))}">`; break;
+      case 'dh': { const d = v ? new Date(v) : new Date(); h = `<input type="datetime-local" ${a} value="${isoLocal(d)}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}">`; break; }
+      case 'num': h = `<input inputmode="decimal" ${a} value="${v === '' ? '' : esc(String(v).replace('.', ','))}">`; break;
+      case 'horas': h = `<input ${a} value="${esc((v || []).join?.(', ') ?? '')}">`; break;
+      case 'dias': return `<fieldset class="f full"><legend>${k.r}</legend><div class="dias">${['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'].map((n, x) => `<label><input type="checkbox" name="${k.c}" value="${x}"${(v || []).includes?.(x) ? ' checked' : ''}> ${n}</label>`).join('')}</div></fieldset>`;
+      case 'check': return `<div class="f check full" data-c="${k.c}"><input type="checkbox" ${a}${v ? ' checked' : ''}><label for="${i}">${k.r}</label></div>`;
+      case 'file': h = `<div class="anexo"><button type="button" class="btn foto" data-foto="${k.c}">Tirar foto</button><input type="file" ${a} accept="application/pdf,image/*"><input type="file" class="hidden" data-camera="${k.c}" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true"></div>${v && dono ? `<div class="linha" style="margin:0"><button type="button" class="btn small" data-ver="${esc(v)}">Abrir arquivo</button><label class="dica"><input type="checkbox" name="${k.c}_tirar"> remover</label></div>` : ''}`; break;
+      default: h = `<input ${a} value="${esc(v)}">`;
+    }
+    return `<div class="${cls}" data-c="${k.c}"><label for="${i}">${k.r}${k.req ? ' *' : ''}</label>${h}${k.d ? `<div class="dica">${k.d}</div>` : ''}</div>`;
+  };
+  const novo = E.fem === 0 ? 'Novo' : 'Nova';
+  dlg.innerHTML = `<div class="dhead"><h2>${reg ? E.nome[0].toUpperCase() + E.nome.slice(1) : novo + ' ' + E.nome}</h2><button class="x" type="button" data-x aria-label="Fechar">×</button></div>
+    <div class="dbody">${reg ? listaPend(reg) : ''}<form class="grid" id="${id}" autocomplete="off" novalidate>${E.campos.map(campo).join('')}</form></div>
+    <div class="dfoot">${reg && cuida ? '<button class="btn danger" type="button" data-del>Excluir</button>' : ''}
+      ${reg && ent === 'agenda' ? '<button class="btn" type="button" data-ics>Pôr no celular</button>' : ''}<div class="sp"></div>
+      <button class="btn" type="button" data-x>Fechar</button>${pode ? '<button class="btn primary" type="button" data-ok>Salvar</button>' : ''}</div>`;
+  document.body.append(dlg); const form = $('form', dlg);
+  if (!pode) $$('input,select,textarea', form).forEach(x => x.disabled = true);
+  const ler = () => Object.fromEntries(new FormData(form));
+  const segue = v => SEGUE.includes(ent) && junta(pessoa(+v.pessoa_id)); // da criança compartilhada não se escolhe quem vê: é sempre dos dois
+  const visiveis = () => { const v = ler(); E.campos.forEach(k => k.se && $(`[data-c="${k.c}"]`, form)?.classList.toggle('hidden', !k.se(v))); $('[data-c="visibilidade"]', form)?.classList.toggle('hidden', segue(v)); };
+  visiveis(); form.addEventListener('change', visiveis);
+  let sujo = false; form.addEventListener('input', () => sujo = true);
+  $$('input[type=file]', form).forEach(inp => inp.onchange = async () => { // a foto da câmera vai para o campo do arquivo, já reduzida
+    const f = inp.files[0], alvo = $(`[name="${inp.dataset.camera || inp.name}"]`, form), caixa = alvo.closest('.anexo'), b = $('[data-ok]', dlg); if (!f) return;
+    b.disabled = true; const leve = await reduzirFoto(f); b.disabled = false;
+    const dt = new DataTransfer(); dt.items.add(leve); alvo.files = dt.files; if (inp !== alvo) inp.value = '';
+    let im = $('.previa', caixa.parentElement); if (!im) { im = document.createElement('img'); im.className = 'previa'; im.alt = 'Foto escolhida: confira se está legível'; caixa.after(im); }
+    const foto = leve.type.startsWith('image/'); im.classList.toggle('hidden', !foto); if (foto) { im.src = URL.createObjectURL(leve); im.onerror = () => im.classList.add('hidden'); }
+  });
+  const fechar = async f => { if (!f && sujo && !await confirmar('Fechar sem salvar?', 'O que você digitou será perdido.', 'Fechar')) return; dlg.close(); dlg.remove(); };
+  dlg.addEventListener('cancel', e => { e.preventDefault(); fechar(); }); dlg.addEventListener('close', () => dlg.remove());
+  dlg.onclick = async e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if ('x' in b.dataset) return fechar();
+    if ('ver' in b.dataset) return abrirArquivo(b.dataset.ver);
+    if ('foto' in b.dataset) return $(`[data-camera="${b.dataset.foto}"]`, form).click();
+    if ('ics' in b.dataset) return baixarIcs(reg);
+    if ('novarec' in b.dataset) return abrirForm('receitas', null, { pessoa_id: Number(ler().pessoa_id) || minhas[0]?.id, itens: ler().descricao }, r => { $('[name=receita_id]', form).innerHTML = opReceitas(r.id); sujo = true; });
+    if ('del' in b.dataset) { if (await confirmar(`Excluir ${E.nome}?`, 'Não dá para desfazer.')) await tentar(async () => {
+      await ok(sb.from(ent).delete().eq('id', reg.id));
+      const arqs = E.campos.filter(k => k.t === 'file' && reg[k.c]).map(k => reg[k.c]); if (arqs.length) await sb.storage.from('documentos').remove(arqs);
+      await fechar(true); await atualizar(); toast('Excluído.'); }); return; }
+    if ('ok' in b.dataset) { b.disabled = true; await tentar(salvar); b.disabled = false; }
+  };
+  form.onsubmit = e => { e.preventDefault(); $('[data-ok]', dlg)?.click(); };
+  async function salvar() {
+    const v = ler(), o = {}, novos = [], velhos = []; let res = null;
+    const falha = (k, m) => { $(`[name="${k.c}"]`, form)?.focus(); throw new Error(m); };
+    for (const k of E.campos) {
+      if (k.s || !$(`[name="${k.c}"]`, form) || (k.t === 'vis' && segue(v))) continue;
+      if (k.se && !k.se(v)) { if (k.t !== 'file') o[k.c] = k.t === 'check' ? false : null; continue; }
+      let x = typeof v[k.c] === 'string' ? v[k.c].trim() : v[k.c]; const nome = k.r.replace(/ \(.*/, '');
+      if (['date', 'dh', 'mes'].includes(k.t) && ($(`[name="${k.c}"]`, form).validity.badInput || (x && k.t !== 'mes' && !/^(19|20)\d\d-\d\d-\d\d(T|$)/.test(x)))) falha(k, `Data incompleta ou inválida em: ${nome}.`);
+      if (k.req && !x) falha(k, `Preencha: ${nome}.`);
+      if (k.c === '_res') { res = lerResultados(x); continue; }
+      if (k.t === 'num') { x = lerNum(x); if (Number.isNaN(x)) falha(k, `Número inválido em: ${nome}.`); }
+      else if (k.t === 'check') x = !!v[k.c];
+      else if (k.t === 'dias') x = $$(`[name="${k.c}"]:checked`, form).map(c => Number(c.value));
+      else if (k.t === 'horas') { x = [...new Set((x || '').split(/[,;\s]+/).filter(Boolean).map(h => { const m = /^(\d{1,2})(?:[:h](\d{2})?)?$/.exec(h); if (!m || m[1] > 23 || (m[2] || 0) > 59) falha(k, `Horário inválido: ${h}. Use 08:00, 20:00.`); return m[1].padStart(2, '0') + ':' + (m[2] || '00'); }))].sort(); }
+      else if (k.t === 'dh') x = new Date(x).toISOString();
+      else if (k.t === 'mes') { x = x.replace(/^(\d{1,2})\/(\d{4})$/, (_, m, a) => `${a}-${m.padStart(2, '0')}`) + '-01'; if (!/^20\d\d-(0[1-9]|1[0-2])-01$/.test(x)) falha(k, `Use mês e ano, como 01/2026, em: ${nome}.`); }
+      else if (k.t === 'pessoa' || k.t === 'receita') x = x ? Number(x) : null;
+      else if (k.t === 'file') {
+        const f = v[k.c]; if (f?.size) { if (f.size > 10485760) falha(k, 'O arquivo passa de 10 MB.'); if (!/^(application\/pdf|image\/(jpeg|png|webp|heic))$/.test(f.type)) falha(k, 'Use uma foto ou um PDF.'); novos.push([k.c, f]); if (reg?.[k.c]) velhos.push(reg[k.c]); }
+        else if (v[k.c + '_tirar'] && reg?.[k.c]) { o[k.c] = null; velhos.push(reg[k.c]); } continue; }
+      else x = x || null;
+      o[k.c] = x;
+    }
+    if (ent === 'despesas' && preset.agenda_id && !reg) o.agenda_id = preset.agenda_id;
+    const enviados = [];
+    let salvo;
+    try {
+      for (const [c, f] of novos) { const p = `${eu}/${crypto.randomUUID()}.${(f.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5)}`;
+        await ok(sb.storage.from('documentos').upload(p, f, { contentType: f.type })); enviados.push(p); o[c] = p; }
+      salvo = await ok(reg ? sb.from(ent).update(o).eq('id', reg.id).select().single() : sb.from(ent).insert(o).select().single());
+    } catch (e) { if (enviados.length) await sb.storage.from('documentos').remove(enviados); throw e; }
+    if (velhos.length) await sb.storage.from('documentos').remove(velhos);
+    if (res) { // grava os novos antes de tirar os antigos, para não perder nada se a conexão cair
+      const antigos = reg ? D.resultados.filter(r => r.exame_id === reg.id).map(r => r.id) : [];
+      if (res.length) await ok(sb.from('exame_resultados').insert(res.map(r => ({ ...r, exame_id: salvo.id }))));
+      if (antigos.length) await ok(sb.from('exame_resultados').delete().in('id', antigos)); }
+    await fechar(true); await atualizar();
+    const n = E.view ? (D[ent].find(r => r.id === salvo.id)?.pendencias || []).length : 0;
+    toast(n ? `Salvo com ${plural(n, 'pendência', 'pendências')}.` : 'Salvo.'); aoSalvar?.(salvo);
+  }
+  dlg.showModal();
+}
+function confirmar(titulo, texto, rotulo = 'Excluir') {
+  return new Promise(res => { const d = document.createElement('dialog'); d.style.width = 'min(420px,calc(100vw - 24px))';
+    d.innerHTML = `<div class="dhead"><h2>${esc(titulo)}</h2></div><div class="dbody">${esc(texto)}</div><div class="dfoot"><div class="sp"></div><button class="btn" value="0">Cancelar</button><button class="btn primary" value="1">${esc(rotulo)}</button></div>`;
+    d.onclick = e => { const b = e.target.closest('button'); if (b) { d.remove(); res(b.value === '1'); } }; d.addEventListener('cancel', () => { d.remove(); res(false); }); document.body.append(d); d.showModal(); });
+}
+function janela(titulo, html, aoClicar) {
+  const d = document.createElement('dialog'); d.innerHTML = `<div class="dhead"><h2>${esc(titulo)}</h2><button class="x" type="button" data-x aria-label="Fechar">×</button></div><div class="dbody">${html}</div>`;
+  const fim = () => { d.close(); d.remove(); }; d.addEventListener('cancel', fim); d.onclick = e => { const b = e.target.closest('button'); if (b) 'x' in b.dataset ? fim() : aoClicar?.(b, d, fim); };
+  document.body.append(d); d.showModal(); return d;
+}
+async function reduzirFoto(f) { // até 2400 px no maior lado: segue legível, sobe rápido e perde a localização gravada pelo celular
+  if (!f.type.startsWith('image/')) return f;
+  try {
+    const im = await createImageBitmap(f, { imageOrientation: 'from-image' }), e = Math.min(1, 2400 / Math.max(im.width, im.height)), c = document.createElement('canvas');
+    c.width = Math.round(im.width * e); c.height = Math.round(im.height * e); const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height);
+    const b = await new Promise(r => c.toBlob(r, 'image/jpeg', .85)); return b ? new File([b], 'foto.jpg', { type: 'image/jpeg' }) : f;
+  } catch { return f; }
+}
+async function abrirArquivo(p) {
+  const w = window.open('', '_blank'); // aberto já no clique, senão o navegador bloqueia
+  await tentar(async () => { const { signedUrl } = await ok(sb.storage.from('documentos').createSignedUrl(p, 120)); if (w) { w.opener = null; w.location = signedUrl; } else location.href = signedUrl; }) ?? 0;
+}
+const listaPend = r => (r.pendencias?.length ? `<ul class="pend">${r.pendencias.map(p => `<li>${esc(p)}</li>`).join('')}</ul>` : '') + (r.avisos?.length ? `<ul class="pend info">${r.avisos.map(p => `<li>${esc(p)}</li>`).join('')}</ul>` : '');
+
+// ---------- telas ----------
+const ABAS = [['inicio', 'Início'], ['agenda', 'Agenda'], ['remedios', 'Remédios'], ['medicoes', 'Medições'], ['exames', 'Exames'], ['ressarcimento', 'Ressarcimento'], ['fichas', 'Fichas']];
+const pedidas = () => D.despesas.filter(d => meu(d) && !['Não pedir', 'Indeferida', 'Paga', 'Aprovada'].includes(d.situacao));
+const comPend = () => pedidas().filter(d => d.pendencias.length);
+const semDespesa = () => D.agenda.filter(a => meu(a) && a.situacao !== 'Cancelado' && a.tipo !== 'Outro' && new Date(a.inicio) < new Date() && isoLocal(new Date(a.inicio)) >= '2026-10-01' && !D.despesas.some(d => d.agenda_id === a.id));
+const CATEG = { Consulta: 'Consulta médica', Retorno: 'Consulta médica', Psicoterapia: 'Psicoterapia', Exame: 'Exame laboratorial', Vacina: 'Vacina', Procedimento: 'Procedimento ambulatorial' };
+// ---------- atalhos da tela inicial ----------
+// cada um: nome, desenho, o que faz e, se tiver, o número que aparece em cima do ícone
+const ATALHOS = {
+  tomar: ['Tomar remédio', '<path d="m10.5 20.5 10-10a5 5 0 0 0-7-7l-10 10a5 5 0 0 0 7 7z"/><path d="m8.5 8.5 7 7"/>', () => ir('remedios'), () => dosesHoje().filter(x => !x.d && cuido(x.m)).length],
+  compromisso: ['Marcar consulta', '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4M12 12v6M9 15h6"/>', () => novo('agenda')],
+  despesa: ['Lançar despesa', '<path d="M5 3v18l2.5-1.5L10 21l2-1.5L14 21l2.5-1.5L19 21V3l-2.5 1.5L14 3l-2 1.5L10 3 7.5 4.5z"/><path d="M9 9h6M9 13h6"/>', () => novo('despesas')],
+  pendencias: ['Ver pendências', '<path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17v.01"/>', () => ir('ressarcimento', { sub: 'despesas', filtro: 'pend' }), () => comPend().length],
+  medicao: ['Anotar medição', '<path d="M3 12h4l3-7 4 14 3-7h4"/>', () => novo('medicoes')],
+  exame: ['Guardar exame', '<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3M7.5 15h9"/>', () => novo('exames')],
+  receita: ['Guardar receita', '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 2h6v4H9zM9 11h6M9 15h4"/>', () => novo('receitas')],
+  agenda: ['Ver agenda', '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4M8 13h2M14 13h2M8 17h2"/>', () => ir('agenda')],
+  evolucao: ['Evolução dos exames', '<path d="M4 4v16h16"/><path d="m7 15 4-5 3 3 5-7"/>', () => ir('exames', { subEx: 'evolucao' })],
+  vera: ['Prompt Vera Health', '<path d="M21 12a8 8 0 0 1-8 8H4l2-3a8 8 0 1 1 15-5z"/><path d="M13 9v6M10 12h6"/>', () => abrirVera()],
+  comprar: ['Remédios acabando', '<path d="M3 4h2l2.5 11h10L20 7H6"/><circle cx="9" cy="19" r="1.5"/><circle cx="16" cy="19" r="1.5"/>', () => ir('remedios'), () => acabando().length],
+  remedio: ['Cadastrar remédio', '<rect x="6" y="8" width="12" height="13" rx="2"/><path d="M8 3h8v5H8zM12 12v5M9.5 14.5h5"/>', () => novo('medicamentos')],
+  prontas: ['Prontas para o Salus', '<path d="m21 3-9 18-3-8-7-4z"/><path d="m9 13 5-5"/>', () => ir('ressarcimento', { sub: 'despesas', filtro: 'prontas' }), () => D.despesas.filter(d => meu(d) && d.situacao === 'A enviar' && !d.pendencias.length).length],
+  salus: ['Conferir com o Salus', '<path d="M4 7h13l-3-3M20 17H7l3 3"/>', () => ir('ressarcimento', { sub: 'salus' })],
+  resumo: ['Resumo do ano', '<path d="M4 21V10M10 21V4M16 21v-8M21 21H3"/>', () => ir('ressarcimento', { sub: 'resumo' })],
+  carga: ['Conferir pasta', '<path d="M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="m9 13.5 2 2 4-4"/>', () => ir('carga')],
+  copia: ['Baixar cópia', '<path d="M12 3v11M7.5 10l4.5 4.5 4.5-4.5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>', () => abrirCopia()],
+  ficha: ['Ver fichas', '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>', () => ir('fichas')],
+};
+const PADRAO = ['tomar', 'compromisso', 'medicao', 'despesa', 'pendencias', 'exame'];
+const icone = k => `<span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24">${ATALHOS[k][1]}</svg></span>`;
+const meusAtalhos = () => (D.perfis.find(p => p.id === eu)?.atalhos ?? PADRAO).filter(k => Object.hasOwn(ATALHOS, k));
+const listaQuem = () => [['', 'Todos'], ...(casal() || criancas().length ? [['eu', 'Meus']] : []), ...(casal() ? [['par', `De ${nomePar()}`]] : []), ...criancas().map(p => [String(p.id), p.nome])];
+const chipsQuem = () => { const l = listaQuem(); return l.length > 1 ? chips(l, V.quem, 'quem') : ''; };
+const doQuem = r => !V.quem || (V.quem === 'eu' ? meu(r) && !crianca(r) : V.quem === 'par' ? !meu(r) && !crianca(r) : r.pessoa_id === +V.quem);
+function ir(a, v = {}) { aba = a; Object.assign(V, v); desenhar(); scrollTo(0, 0); }
+function novo(ent) {
+  if (ent === 'crianca') return abrirForm('pessoas', null, { parentesco: 'Filho(a)', crianca: true, visibilidade: casal() ? 'casal' : 'eu' });
+  const p = {}; let dela = null; const da = id => { const x = pessoa(+id); if (!x) return; if (meu(x) || (x.crianca && CUIDA.includes(ent))) { p.pessoa_id = +id; dela = null; } else { p.pessoa_id = null; dela = x.crianca ? x : null; } }; // em branco: melhor escolher que gravar na pessoa errada
+  if (ent !== 'pessoas' && aba !== 'ressarcimento') da(V.quem);
+  if (ent === 'agenda' && aba === 'agenda') p.inicio = V.dia + 'T09:00';
+  if (ent === 'medicoes') { p.tipo = V.tipoMed; da(V.pessoaMed); } if (ent === 'exames') da(V.pessoaEx);
+  abrirForm(ent, null, p); if (dela) toast(`Exames, receitas e despesas de ${dela.nome} são lançados no login de ${nomePar()}.`);
+}
+const gradeAtalhos = () => `<div class="atalhos">${meusAtalhos().map(k => { const n = ATALHOS[k][3]?.(); return `<button class="atalho" data-atalho="${k}">${icone(k)}${n ? `<span class="conta">${n}</span>` : ''}<span>${ATALHOS[k][0]}</span></button>`; }).join('')}</div>
+  <div class="linha"><span class="sp"></span><button class="btn small" data-copia>Baixar cópia</button><button class="btn small" data-personalizar>Personalizar atalhos</button></div>`;
+function abrirAtalhos() {
+  let l = meusAtalhos();
+  const corpo = () => `<p class="dica">Escolha o que aparece na tela inicial e em que ordem. Vale só para você.</p>${l.map((k, i) => `<div class="item" style="align-items:center">${icone(k)}<div class="c"><b>${ATALHOS[k][0]}</b></div><div class="a" style="width:auto;flex-wrap:nowrap"><button class="btn small" data-sobe="${k}" aria-label="Subir ${ATALHOS[k][0]}"${i ? '' : ' disabled'}>↑</button><button class="btn small" data-desce="${k}" aria-label="Descer ${ATALHOS[k][0]}"${i < l.length - 1 ? '' : ' disabled'}>↓</button><button class="btn small" data-tira="${k}">Tirar</button></div></div>`).join('') || vazio('Nenhum atalho escolhido.')}
+    <h3 style="margin:18px 0 4px;font-size:15px">Disponíveis</h3>${Object.keys(ATALHOS).filter(k => !l.includes(k)).map(k => `<div class="item" style="align-items:center">${icone(k)}<div class="c">${ATALHOS[k][0]}</div><div class="a" style="width:auto"><button class="btn small" data-poe="${k}">Incluir</button></div></div>`).join('') || vazio('Todos já estão na tela inicial.')}`;
+  const d = janela('Personalizar atalhos', corpo(), async (b, _, fim) => {
+    const s = b.dataset, k = s.sobe || s.desce || s.tira || s.poe, i = l.indexOf(k);
+    if ('salvar' in s) { b.disabled = true; await tentar(async () => { await ok(sb.from('perfis').update({ atalhos: l }).eq('id', eu).select().single()); fim(); await atualizar(); toast('Atalhos salvos.'); }); b.disabled = false; return; }
+    if ('padrao' in s) l = [...PADRAO]; else if (s.poe) l.push(k); else if (s.tira) l.splice(i, 1); else { const j = i + (s.sobe ? -1 : 1); [l[i], l[j]] = [l[j], l[i]]; }
+    const c = $('.dbody', d), y = c.scrollTop; c.innerHTML = corpo(); c.scrollTop = y;
+    const bs = k ? $$('button', c).filter(x => [x.dataset.sobe, x.dataset.desce, x.dataset.tira, x.dataset.poe].includes(k) && !x.disabled) : []; // mantém o foco no mesmo atalho
+    (bs.find(x => (s.sobe && x.dataset.sobe) || (s.desce && x.dataset.desce)) || bs[0])?.focus();
+  });
+  d.insertAdjacentHTML('beforeend', '<div class="dfoot"><button class="btn" data-padrao>Voltar ao padrão</button><div class="sp"></div><button class="btn primary" data-salvar>Salvar</button></div>');
+}
+function desenhar() {
+  if (!listaQuem().some(([k]) => k === V.quem)) V.quem = '';
+  const n = comPend().length + D.receitas.filter(r => meu(r) && r.pendencias.length).length, conv = convites().length;
+  $('#abas').innerHTML = ABAS.map(([k, r]) => `<button data-aba="${k}" class="${k === aba ? 'on' : ''}"${k === aba ? ' aria-current="page"' : ''}>${r}${k === 'ressarcimento' && n ? `<span class="selo" title="Com pendência">${n}</span>` : ''}</button>`).join('');
+  $('#btnCasal').textContent = casal() ? `Casal: ${nomePar()}` : conv ? 'Casal (convite)' : 'Casal';
+  $('#tela').innerHTML = TELAS[aba](); depois[aba]?.();
+}
+const itemAgenda = a => `<div class="item"><div class="c"><button class="abre" data-abrir="agenda:${a.id}">${esc(a.titulo)}</button> ${tagVis(a)} ${a.situacao === 'Cancelado' ? '<span class="tag">Cancelado</span>' : a.situacao === 'Realizado' ? '<span class="tag ok">Realizado</span>' : ''}
+  <small>${esc(a.tipo)} · ${fmtDH(a.inicio)}${quem(a) ? ' · ' + esc(quem(a)) : ''}${a.local ? ' · ' + esc(a.local) : ''}</small></div></div>`;
+const vale = (m, d) => m.ativo && (!m.inicio || m.inicio <= d) && (!m.fim || m.fim >= d) && (!m.dias_semana.length || m.dias_semana.includes(new Date(d + 'T12:00').getDay()));
+const dosesHoje = () => D.medicamentos.filter(m => vale(m, hoje())).flatMap(m => m.horarios.map(h => ({ m, h, d: D.doses.find(x => x.medicamento_id === m.id && x.data === hoje() && x.horario === h) }))).sort((a, b) => a.h.localeCompare(b.h));
+const itemDose = ({ m, h, d }) => `<div class="item"><div class="c"><b>${esc(h)}</b> · ${esc(m.nome)} ${m.dose ? `<span class="dica">${esc(m.dose)}</span>` : ''} ${tagVis(m)}<small>${esc(quem(m))}</small></div><div class="a">${d ? `<span class="tag ${d.situacao === 'Tomei' ? 'ok' : ''}">${d.situacao === 'Tomei' ? 'Tomado' : 'Pulado'}</span>${cuido(m) ? `<button class="btn small" data-desfaz="${d.id}">Desfazer</button>` : ''}`
+  : cuido(m) ? `<button class="btn small primary" data-dose="${m.id}|${esc(h)}|Tomei">${crianca(m) ? 'Tomou' : 'Tomei'}</button><button class="btn small" data-dose="${m.id}|${esc(h)}|Pulei">${crianca(m) ? 'Pulou' : 'Pulei'}</button>` : '<span class="tag">Pendente</span>'}</div></div>`;
+const restam = m => { if (m.estoque == null || !m.horarios.length) return null; const dia = m.qtd_por_dose * m.horarios.length * (m.dias_semana.length ? m.dias_semana.length / 7 : 1); return Math.max(0, Math.floor(m.estoque / dia)); };
+const acabando = () => D.medicamentos.filter(m => cuido(m) && m.ativo && restam(m) != null && restam(m) <= m.alerta_dias);
+const vazio = t => `<div class="vazio">${t}</div>`;
+const chips = (lista, atual, attr) => `<div class="chips">${lista.map(([k, r]) => `<button class="chip${k === atual ? ' on' : ''}" aria-pressed="${k === atual}" data-${attr}="${esc(k)}">${esc(r)}</button>`).join('')}</div>`;
+const selPessoa = (idc, v) => { const ps = D.pessoas; return ps.length > 1 ? `<select id="${idc}" aria-label="Pessoa">${optar(ps.map(p => [p.id, p.nome]), v)}</select>` : ''; };
+
+function avisoPrazo() {
+  const l = pedidas().filter(d => ['A enviar', 'Devolvida'].includes(d.situacao) && d.prazo && diasAte(d.prazo) >= 0).sort((a, b) => a.prazo.localeCompare(b.prazo));
+  if (!l.length) return ''; const n = diasAte(l[0].prazo), q = l.filter(d => d.prazo === l[0].prazo);
+  return `<div class="aviso${n > 60 ? ' info' : ''}"><b>${plural(q.length, 'despesa', 'despesas')} de ${Number(l[0].prazo.slice(0, 4)) - 1} a enviar ao Salus até ${fmtData(l[0].prazo)}</b> (${n === 0 ? 'é hoje' : 'faltam ' + plural(n, 'dia', 'dias')}). Total: ${fmtR$(q.reduce((s, d) => s + Number(d.valor || 0), 0))}.</div>`;
+}
+const TELAS = {
+  inicio() {
+    const prox = D.agenda.filter(a => a.situacao === 'Agendado' && new Date(a.inicio) >= new Date(hoje() + 'T00:00') && doQuem(a)), dh = dosesHoje().filter(x => doQuem(x.m)), sd = semDespesa().filter(doQuem), ac = acabando().filter(doQuem), m = hoje().slice(5, 7);
+    return gradeAtalhos() + (D.despesas.some(meu) || D.receitas.some(meu) || D.exames.some(meu) ? '' : '<div class="aviso info">Já tem receitas, notas e exames guardados no computador? <button class="btn small" data-carga>Fazer a carga inicial</button></div>') + convites().map(c => `<div class="aviso info">${esc(c.convidante_nome)} convidou você para vincular as contas. <button class="btn small" data-casal>Ver convite</button></div>`).join('') + avisoPrazo() + avisoCopia()
+      + (m === '03' || m === '04' ? '<div class="aviso info">A prestação de contas anual do auxílio-saúde vai de 1º de março a 30 de abril, no Salus.</div>' : '')
+      + (criancas().length ? chipsQuem() : '') + `<div class="duas"><div class="painel"><h3>Próximos compromissos</h3>${prox.slice(0, 4).map(itemAgenda).join('') || vazio('Nada marcado.')}<button class="btn small" data-novo="agenda">+ Compromisso</button></div>
+      <div class="painel"><h3>Remédios de hoje</h3>${dh.map(itemDose).join('') || vazio('Nenhuma dose para hoje.')}</div></div>`
+      + (sd.length ? `<div class="painel"><h3>Falta lançar a despesa</h3><p class="dica">Já aconteceram e ainda não têm nota no ressarcimento.</p>${sd.slice(-8).reverse().map(a => `<div class="item"><div class="c"><b>${esc(a.titulo)}</b><small>${esc(a.tipo)} · ${fmtDH(a.inicio)}</small></div><div class="a"><button class="btn small primary" data-despesa="${a.id}">Lançar despesa</button><button class="btn small" data-semcusto="${a.id}">Sem custo</button></div></div>`).join('')}</div>` : '')
+      + (ac.length ? `<div class="painel"><h3>Comprar em breve</h3>${ac.map(x => `<div class="item"><div class="c"><button class="abre" data-abrir="medicamentos:${x.id}">${esc(x.nome)}</button><small>Dá para ${plural(restam(x), 'dia', 'dias')}</small></div></div>`).join('')}</div>` : '');
+  },
+  agenda() {
+    const [y, m] = V.mes.split('-').map(Number), ini = new Date(y, m - 1, 1); ini.setDate(1 - ini.getDay());
+    const lista = D.agenda.filter(doQuem), por = {}; lista.forEach(a => (por[isoLocal(new Date(a.inicio))] ??= []).push(a));
+    let cel = ''; for (let i = 0; i < 42; i++) { const d = new Date(ini); d.setDate(ini.getDate() + i); if (i === 35 && d.getMonth() !== m - 1) break; const k = isoLocal(d), ev = por[k] || [];
+      cel += `<button class="dia${d.getMonth() !== m - 1 ? ' f' : ''}${k === hoje() ? ' h' : ''}${k === V.dia ? ' s' : ''}" data-dia="${k}" aria-label="${fmtData(k)}, ${plural(ev.length, 'compromisso', 'compromissos')}"><span class="n">${d.getDate()}</span>${ev.slice(0, 3).map(a => `<span class="ev${crianca(a) ? ' cri' : meu(a) ? '' : ' par'}${a.situacao === 'Cancelado' ? ' x' : ''}">${fmtHora(a.inicio)} ${crianca(a) ? esc(quem(a)) + ': ' : ''}${esc(a.titulo)}</span>`).join('')}</button>`; }
+    const nomeMes = new Date(y, m - 1, 1).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
+    return `<div class="linha"><button class="btn small" data-mes="-1" aria-label="Mês anterior">‹</button><h2>${nomeMes}</h2><button class="btn small" data-mes="1" aria-label="Próximo mês">›</button><button class="btn small" data-mes="0">Hoje</button><span class="sp"></span><button class="btn primary" data-novo="agenda">+ Compromisso</button></div>
+      ${chipsQuem()}<div class="cal">${['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'].map(x => `<div class="ds">${x}</div>`).join('')}${cel}</div>
+      <div class="painel" style="margin-top:14px"><h3>${fmtData(V.dia)}</h3>${(por[V.dia] || []).map(itemAgenda).join('') || vazio('Nada neste dia.')}</div>`;
+  },
+  remedios() {
+    const dh = dosesHoje().filter(x => doQuem(x.m)), card = m => { const r = restam(m); return `<div class="item"><div class="c"><button class="abre" data-abrir="medicamentos:${m.id}">${esc(m.nome)}</button> ${esc(m.dose || '')} ${tagVis(m)} ${m.uso_continuo ? '<span class="tag">Uso contínuo</span>' : ''}
+      <small>${m.horarios.length ? esc(m.horarios.join(' · ')) : 'Quando precisar'}${quem(m) ? ' · ' + esc(quem(m)) : ''}</small>${m.estoque != null ? `<span class="tag ${r != null && r <= m.alerta_dias ? 'warn' : ''}">${fmtN(Math.max(0, m.estoque))} em casa${r != null ? ` · ${plural(r, 'dia', 'dias')}` : ''}</span>` : ''}</div>
+      <div class="a">${cuido(m) && m.ativo ? `${!m.horarios.length ? `<button class="btn small primary" data-dose="${m.id}||Tomei">${crianca(m) ? 'Tomou' : 'Tomei'} agora</button>` : ''}<button class="btn small" data-comprei="${m.id}">Comprei</button>` : ''}</div></div>`; };
+    const at = D.medicamentos.filter(m => m.ativo && doQuem(m)), in_ = D.medicamentos.filter(m => !m.ativo && doQuem(m));
+    return `<div class="linha"><h2>Remédios</h2><span class="sp"></span><button class="btn primary" data-novo="medicamentos">+ Remédio</button></div>${criancas().length ? chipsQuem() : ''}<div class="painel"><h3>Hoje</h3>${dh.map(itemDose).join('') || vazio('Nenhuma dose para hoje.')}</div>
+      <div class="painel"><h3>Em uso</h3>${at.map(card).join('') || vazio('Cadastre o primeiro remédio.')}</div>${in_.length ? `<details class="painel"><summary>Fora de uso (${in_.length})</summary>${in_.map(card).join('')}</details>` : ''}`;
+  },
+  medicoes() {
+    const l = medFiltradas(), un = { Pressão: 'mmHg', Glicose: 'mg/dL', Peso: 'kg', Temperatura: '°C', Batimentos: 'bpm', Saturação: '%' }[V.tipoMed];
+    return `<div class="linha"><h2>Medições</h2><span class="sp"></span>${selPessoa('pessoaMed', V.pessoaMed)}<button class="btn primary" data-novo="medicoes">+ Medição</button></div>${chips(['Pressão', 'Glicose', 'Peso', 'Temperatura', 'Batimentos', 'Saturação'].map(x => [x, x]), V.tipoMed, 'tipomed')}
+      ${l.length > 1 ? `<div class="painel"><h3>${V.tipoMed} (${un})</h3><div id="graf"></div></div>` : ''}<div class="painel"><h3>Registros</h3>${l.slice(0, 60).map(x => `<div class="item"><div class="c"><button class="abre" data-abrir="medicoes:${x.id}">${fmtN(x.valor)}${x.valor2 ? '/' + fmtN(x.valor2) : ''} ${un}</button> ${tagVis(x)}<small>${fmtDH(x.medido_em)}${x.observacoes ? ' · ' + esc(x.observacoes) : ''}</small></div></div>`).join('') || vazio('Nenhum registro.')}</div>`;
+  },
+  exames() {
+    const exs = examesDe(), h = historico(), nomes = [...h.keys()].sort((a, b) => h.get(a).nome.localeCompare(h.get(b).nome)); if (!h.has(V.exame)) V.exame = nomes.find(n => h.get(n).pontos.length > 1) || nomes[0] || '';
+    const s = h.get(V.exame), topo = `<div class="linha"><h2>Exames</h2><span class="sp"></span>${selPessoa('pessoaEx', V.pessoaEx)}<button class="btn" data-vera>Prompt Vera Health</button><button class="btn primary" data-novo="exames">+ Exame</button></div>${chips([['evolucao', 'Evolução'], ['lista', `Exames (${exs.length})`]], V.subEx, 'subex')}`;
+    if (V.subEx === 'lista') return topo + `<div class="painel">${exs.map(e => { const rs = D.resultados.filter(r => r.exame_id === e.id), f = rs.filter(foraRef).length, falta = [!rs.length && !e.laudo && 'sem resultados', meu(e) && !e.arquivo && 'sem arquivo'].filter(Boolean);
+      return `<div class="item"><div class="c"><button class="abre" data-abrir="exames:${e.id}">${esc(e.titulo)}</button> ${tagVis(e)} ${falta.map(x => `<span class="tag warn">${x}</span>`).join(' ')}<small>${fmtData(e.data)}${e.laboratorio ? ' · ' + esc(e.laboratorio) : ''} · ${plural(rs.length, 'resultado', 'resultados')}${f ? ` · <span class="fora">${f} fora da referência</span>` : ''}</small></div>${meu(e) && e.arquivo ? `<div class="a"><button class="btn small" data-ver="${esc(e.arquivo)}">Abrir arquivo</button></div>` : ''}</div>`; }).join('') || vazio('Nenhum exame cadastrado.')}</div>`;
+    if (!s) return topo + `<div class="painel">${vazio('Os resultados que você cadastrar se acumulam aqui, com a evolução de cada um.')}</div>`;
+    const num = s.pontos.filter(p => p.valor != null);
+    return topo + `<div class="painel"><div class="linha"><h3 style="margin:0">${esc(s.nome)}${s.unidade ? ` (${esc(s.unidade)})` : ''}</h3><span class="sp"></span><select id="selExame" aria-label="Resultado">${optar(nomes.map(n => [n, h.get(n).nome]), V.exame)}</select></div>
+      ${s.mistura ? '<div class="aviso">Há unidades diferentes neste histórico. O gráfico mostra só a mais recente.</div>' : ''}<div id="graf"></div>${num.length < 2 ? '<p class="dica">O gráfico aparece a partir de dois resultados.</p>' : ''}
+      <div class="rolagem"><table><thead><tr><th>Data</th><th class="n">Resultado</th><th class="n">Mudança</th><th>Referência</th></tr></thead><tbody>${s.pontos.slice().reverse().map((p, i, a) => { const ant = a[i + 1], dif = ant && p.valor != null && ant.valor != null && p.unidade === ant.unidade ? p.valor - ant.valor : null;
+        return `<tr><td>${fmtData(p.data)}</td><td class="n${foraRef(p) ? ' fora' : ''}">${esc(mostraValor(p))} ${seta(p)}</td><td class="n">${dif == null ? '' : (dif > 0 ? '+' : '') + fmtN(dif)}</td><td>${esc(refTexto(p))}</td></tr>`; }).join('')}</tbody></table></div></div>
+      <div class="painel"><h3>Último valor de cada resultado</h3><div class="rolagem"><table><thead><tr><th>Resultado</th><th class="n">Último</th><th>Data</th><th>Referência</th></tr></thead><tbody>${nomes.map(n => { const x = h.get(n), p = x.pontos.at(-1); return `<tr><td><button class="abre" data-exame="${esc(n)}">${esc(x.nome)}</button></td><td class="n${foraRef(p) ? ' fora' : ''}">${esc(mostraValor(p))} ${esc(p.unidade || '')} ${seta(p)}</td><td>${fmtData(p.data)}</td><td>${esc(refTexto(p))}</td></tr>`; }).join('')}</tbody></table></div></div>`;
+  },
+  ressarcimento() {
+    const topo = `<div class="linha"><h2>Ressarcimento Salus</h2><span class="sp"></span><button class="btn" data-carga>Conferir pasta</button>${V.sub === 'receitas' ? '<button class="btn primary" data-novo="receitas">+ Receita</button>' : V.sub === 'resumo' ? '<button class="btn primary" data-novo="limites_salus">+ Limite mensal</button>' : '<button class="btn primary" data-novo="despesas">+ Despesa</button>'}</div>${chips([['despesas', 'Despesas'], ['receitas', 'Receitas'], ['resumo', 'Resumo do ano'], ['salus', 'Conferir com o Salus']], V.sub, 'sub')}`;
+    if (V.sub === 'salus') return topo + telaSalus();
+    const pd = r => r.pendencias.length || r.avisos?.length ? `<details class="pd"><summary>${r.pendencias.length ? plural(r.pendencias.length, 'pendência', 'pendências') : 'Aviso'}</summary>${listaPend(r)}</details>` : '';
+    if (V.sub === 'receitas') return topo + `<div class="painel">${D.receitas.map(r => `<div class="item"><div class="c"><button class="abre" data-abrir="receitas:${r.id}">${esc(r.itens || r.tipo)}</button> ${tagVis(r)} ${r.pendencias.length ? '' : '<span class="tag ok">Completa</span>'}<small>${esc(r.tipo)} de ${fmtData(r.data_emissao) || 'data não informada'}${r.profissional ? ' · ' + esc(r.profissional) : ''}${quem(r) ? ' · ' + esc(quem(r)) : ''}</small>
+      ${r.valida_ate ? `<span class="tag ${r.valida_ate < hoje() ? '' : r.uso_continuo && diasAte(r.valida_ate) <= 30 ? 'warn' : 'info'}">${r.valida_ate < hoje() ? 'Não serve mais para novas compras' : 'Compre remédios até ' + fmtData(r.valida_ate)}</span>` : ''}${pd(r)}</div>${meu(r) && r.arquivo ? `<div class="a"><button class="btn small" data-ver="${esc(r.arquivo)}">Abrir arquivo</button></div>` : ''}</div>`).join('') || vazio('Nenhuma receita cadastrada.')}</div>`;
+    if (V.sub === 'resumo') return topo + resumoAno();
+    const F = { todas: () => 1, pend: d => pedidas().includes(d) && d.pendencias.length, prontas: d => meu(d) && d.situacao === 'A enviar' && !d.pendencias.length, andam: d => ['Enviada', 'Devolvida', 'Aprovada'].includes(d.situacao), pagas: d => d.situacao === 'Paga' };
+    const q = k => D.despesas.filter(F[k]).length, cor = { 'A enviar': '', Enviada: 'info', Devolvida: 'warn', Aprovada: 'ok', Paga: 'ok', Indeferida: 'warn', 'Não pedir': '' };
+    return topo + avisoPrazo() + chips([['todas', `Todas (${q('todas')})`], ['pend', `Com pendência (${q('pend')})`], ['prontas', `Prontas para enviar (${q('prontas')})`], ['andam', `No Salus (${q('andam')})`], ['pagas', `Pagas (${q('pagas')})`]], V.filtro, 'filtro')
+      + `<div class="painel">${D.despesas.filter(F[V.filtro]).map(d => `<div class="item"><div class="c"><button class="abre" data-abrir="despesas:${d.id}">${esc(d.descricao)}</button> ${tagVis(d)} <span class="tag ${cor[d.situacao]}">${d.situacao}</span> ${d.situacao === 'A enviar' && !d.pendencias.length ? '<span class="tag ok">Completa</span>' : ''}
+        <small>${esc(d.categoria)} · ${fmtData(d.data_despesa) || 'sem data'}${quem(d) ? ' · ' + esc(quem(d)) : ''}${d.fornecedor ? ' · ' + esc(d.fornecedor) : ''}</small>${pd(d)}</div><div class="a"><b>${d.valor ? fmtR$(d.valor) : ''}</b>${meu(d) && ['A enviar', 'Devolvida'].includes(d.situacao) ? `<button class="btn small${d.pendencias.length ? '' : ' primary'}" data-enviada="${d.id}">Marcar como enviada</button>` : ''}</div></div>`).join('') || vazio('Nada por aqui.')}</div>
+      ${V.filtro === 'prontas' ? '<p class="dica"><b>Ao pedir:</b> um pedido para cada nota, junto com a receita dela, mesmo que a receita já tenha ido em outro pedido. O mês da despesa é o mês da nota.</p>' : ''}<p class="dica">O pedido é feito por você em <a href="https://apps.tjrs.jus.br/salus" target="_blank" rel="noopener">apps.tjrs.jus.br/salus</a>, menu Solicitações, Despesas extraordinárias. Este site só confere e organiza os documentos.</p>`;
+  },
+  fichas() {
+    const linha = (r, v) => v ? `<div><span class="lbl">${r}</span><div style="white-space:pre-wrap">${esc(v)}</div></div>` : '';
+    return `<div class="linha"><h2>Fichas</h2><span class="sp"></span><button class="btn" data-novo="crianca">+ Criança</button><button class="btn primary" data-novo="pessoas">+ Ficha</button></div>${D.pessoas.map(p => `<div class="painel"><div class="linha"><h3 style="margin:0">${esc(p.nome)}</h3>${p.crianca ? '<span class="tag">Criança</span>' : ''}${tagVis(p)}<span class="tag">${{ titular: 'Titular no Salus', dependente: 'Dependente no Salus', nao: 'Fora do Salus' }[p.salus]}</span><span class="sp"></span><button class="btn small" data-abrir="pessoas:${p.id}">${meu(p) ? 'Alterar' : 'Ver'}</button></div>${meu(p) && p.crianca && !junta(p) && casal() ? `<div class="aviso info">Só você acompanha esta criança. <button class="btn small" data-juntar="${p.id}">Compartilhar com ${esc(nomePar())}</button></div>` : ''}
+      <div class="grid">${linha('Nascimento', p.nascimento && `${fmtData(p.nascimento)} (${idade(p.nascimento)} anos)`)}${linha('Tipo sanguíneo', p.tipo_sanguineo)}${linha('Alergias', p.alergias)}${linha('Doenças e condições', p.condicoes)}${linha('Cirurgias', p.cirurgias)}${linha('Médicos', p.medicos)}${linha('Convênio', [p.convenio, p.carteirinha].filter(Boolean).join(' · '))}${linha('Emergência', p.contato_emergencia)}
+      ${linha('Remédios em uso', D.medicamentos.filter(m => m.ativo && m.pessoa_id === p.id).map(m => [m.nome, m.dose].filter(Boolean).join(' ')).join(', '))}</div></div>`).join('')}`;
+  },
+};
+const depois = {
+  medicoes() { const l = medFiltradas().slice(0, 90).reverse(); if (l.length > 1) { const p = V.tipoMed === 'Pressão'; grafico($('#graf'), [{ nome: p ? 'Máxima' : V.tipoMed, pts: l.map(x => [+new Date(x.medido_em), Number(x.valor)]) }, ...(p ? [{ nome: 'Mínima', pts: l.map(x => [+new Date(x.medido_em), Number(x.valor2)]) }] : [])]); } },
+  exames() { const s = historico().get(V.exame); if (!s || V.subEx !== 'evolucao') return; const l = s.pontos.filter(p => p.valor != null && norm(p.unidade) === norm(s.unidade)), u = l.at(-1); if (l.length > 1) grafico($('#graf'), [{ nome: s.nome, pts: l.map(p => [+new Date(p.data + 'T12:00'), Number(p.valor)]) }], { min: u.ref_min, max: u.ref_max }); },
+};
+const medFiltradas = () => { if (!pessoa(+V.pessoaMed)) V.pessoaMed = D.pessoas[0]?.id ?? ''; return D.medicoes.filter(x => x.tipo === V.tipoMed && x.pessoa_id == V.pessoaMed); };
+
+// ---------- resumo financeiro ----------
+function resumoAno() {
+  const ds = D.despesas.filter(d => meu(d) && d.data_despesa), anos = [...new Set([hoje().slice(0, 4), ...ds.map(d => d.data_despesa.slice(0, 4))])].sort().reverse(), soma = (l, c = 'valor') => l.reduce((s, d) => s + Number(d[c] || 0), 0);
+  const lim = m => D.limites.find(l => l.desde <= m + '-01'), do_ = ds.filter(d => d.data_despesa.startsWith(V.ano)), valem = do_.filter(d => !['Não pedir', 'Indeferida'].includes(d.situacao)); let previsto = 0;
+  const linhas = [...Array(12)].map((_, i) => { const m = `${V.ano}-${String(i + 1).padStart(2, '0')}`, l = valem.filter(d => d.data_despesa.startsWith(m)), g = soma(l), x = lim(m), saldo = x ? Math.max(0, x.limite_mensal - x.mensalidades) : null, r = saldo == null ? g : Math.min(g, saldo); previsto += r;
+    return `<tr><td>${new Date(+V.ano, i, 1).toLocaleDateString('pt-BR', { month: 'long' })}</td><td class="n">${fmtR$(g)}</td><td class="n">${saldo == null ? '—' : fmtR$(saldo)}</td><td class="n">${fmtR$(r)}</td><td class="n${saldo != null && g > saldo ? ' fora' : ''}">${saldo == null ? '—' : fmtR$(Math.max(0, g - saldo))}</td><td class="n">${fmtR$(soma(l, 'valor_pago'))}</td></tr>`; }).join('');
+  return `<div class="linha"><select id="ano" aria-label="Ano">${optar(anos, V.ano)}</select><span class="sp"></span><button class="btn" data-csv>Baixar planilha</button></div>
+    <div class="cards">${[['Gasto no ano', soma(do_)], [D.limites.length ? 'Cabe no limite' : 'Pode ser pedido', previsto], ['Já recebido', soma(do_, 'valor_pago')], ['Parado por pendência', soma(comPend().filter(d => d.data_despesa?.startsWith(V.ano)))]].map(([r, v]) => `<div class="stat" style="cursor:default"><b>${fmtR$(v)}</b><small>${r}</small></div>`).join('')}</div>
+    ${D.limites.length ? '' : '<div class="aviso info">Informe o seu limite mensal do Salus para ver quanto ainda cabe em cada mês.</div>'}
+    <div class="painel rolagem"><table><thead><tr><th>Mês da despesa</th><th class="n">Despesas</th><th class="n">Saldo do limite</th><th class="n">Cabe no limite</th><th class="n">Acima do limite</th><th class="n">Recebido</th></tr></thead><tbody>${linhas}</tbody></table></div>
+    ${D.limites.length ? `<div class="painel"><h3>Limites informados</h3>${D.limites.map(l => `<div class="item"><div class="c"><button class="abre" data-abrir="limites_salus:${l.id}">${fmtR$(l.limite_mensal)} por mês</button><small>Desde ${l.desde.slice(5, 7)}/${l.desde.slice(0, 4)} · ${fmtR$(l.mensalidades)} usados com plano</small></div></div>`).join('')}</div>` : ''}`;
+}
+function baixar(nome, texto, tipo) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([texto], { type: tipo })); a.download = nome; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 6e4); } // um minuto: o celular pergunta antes de baixar
+const csv = linhas => '\ufeff' + linhas.map(r => r.map(v => { v = String(v ?? ''); if (/^[=+\-@\t]/.test(v) && !/^-[\d.,]+$/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; }).join(';')).join('\r\n'); // o apóstrofo impede que um texto vire fórmula
+function baixarCsv() {
+  const n = v => v == null ? '' : String(v).replace('.', ',');
+  const l = D.despesas.filter(d => meu(d) && d.data_despesa?.startsWith(V.ano)).map(d => [fmtData(d.data_despesa), d.categoria, d.descricao, quem(d), d.fornecedor, d.comprovante_tipo, d.comprovante_numero, n(d.valor), d.situacao, fmtData(d.data_envio), n(d.valor_pago), fmtData(d.data_pagamento), d.pendencias.join(' | ')]);
+  baixar(`ressarcimento-${V.ano}.csv`, csv([['Data', 'Tipo', 'Descrição', 'Beneficiário', 'Emitente', 'Documento', 'Número', 'Valor', 'Situação', 'Enviada em', 'Recebido', 'Recebido em', 'Pendências'], ...l]), 'text/csv;charset=utf-8');
+}
+function baixarIcs(a) {
+  const u = t => new Date(t).toISOString().replace(/[-:]|\.\d+/g, ''), e = s => String(s || '').replace(/([\\;,])/g, '\\$1').replace(/\r?\n/g, '\\n');
+  baixar('compromisso.ics', ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Controle de Saude//PT', 'BEGIN:VEVENT', `UID:agenda-${a.id}@controle-saude`, `DTSTAMP:${u(Date.now())}`, `DTSTART:${u(a.inicio)}`, `DTEND:${u(a.fim || +new Date(a.inicio) + 36e5)}`, `SUMMARY:${e(a.titulo)}`, `LOCATION:${e(a.local)}`, 'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Lembrete', 'TRIGGER:-PT2H', 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n'), 'text/calendar');
+}
+
+// ---------- exames ----------
+const linhaRes = r => [r.nome, r.valor != null ? exato(r.valor) : r.valor_texto, r.unidade || '', refTexto(r)].join('; ').replace(/(; )+$/, '');
+const refTexto = r => { const f = exato; return r.ref_min != null && r.ref_max != null ? `${f(r.ref_min)}${r.ref_min < 0 ? ' a ' : '-'}${f(r.ref_max)}` : r.ref_max != null ? `até ${f(r.ref_max)}` : r.ref_min != null ? `acima de ${f(r.ref_min)}` : ''; };
+const mostraValor = r => r.valor != null ? fmtN(r.valor) : r.valor_texto;
+const acima = r => r.valor != null && r.ref_max != null && Number(r.valor) > Number(r.ref_max), abaixo = r => r.valor != null && r.ref_min != null && Number(r.valor) < Number(r.ref_min), foraRef = r => acima(r) || abaixo(r);
+const seta = r => acima(r) ? '<span title="Acima da referência" aria-label="acima da referência">↑</span>' : abaixo(r) ? '<span title="Abaixo da referência" aria-label="abaixo da referência">↓</span>' : '';
+function lerResultados(t) {
+  return (t || '').split('\n').map(l => l.trim()).filter(Boolean).map((l, i) => {
+    const [nome, val, un, ref] = l.split(/\s*[;\t]\s*/), erro = m => { throw new Error(`Resultado da linha ${i + 1}: ${m}`); };
+    if (!nome || !val) erro('use nome; valor; unidade; referência.');
+    const n = lerNum(val), o = { nome, valor: Number.isNaN(n) ? null : n, valor_texto: Number.isNaN(n) ? val : null, unidade: un || null, ref_min: null, ref_max: null };
+    if (ref) { const N = '(-?\\d[\\d.,]*)', f = s => { const x = lerNum(s); if (Number.isNaN(x)) erro(`referência inválida (${ref}).`); return x; }; let m;
+      if ((m = new RegExp(`^${N}\\s*(?:-|–|a|até)\\s*${N}$`, 'i').exec(ref))) { o.ref_min = f(m[1]); o.ref_max = f(m[2]); if (o.ref_min > o.ref_max) erro('a referência mínima é maior que a máxima.'); }
+      else if ((m = new RegExp(`^(?:até|ate|<=?|≤|menor que|inferior a)\\s*${N}$`, 'i').exec(ref))) o.ref_max = f(m[1]);
+      else if ((m = new RegExp(`^(?:acima de|>=?|≥|maior que|superior a)\\s*${N}$`, 'i').exec(ref))) o.ref_min = f(m[1]);
+      else erro(`não entendi a referência "${ref}". Use 70-99, até 130 ou acima de 40.`); }
+    return o; });
+}
+const examesDe = () => { if (!pessoa(+V.pessoaEx)) V.pessoaEx = D.pessoas[0]?.id ?? ''; return D.exames.filter(e => e.pessoa_id == V.pessoaEx); };
+function historico(desde = '') { // junta os resultados pelo nome, do mais antigo para o mais recente
+  const h = new Map(), porId = new Map(examesDe().filter(e => e.data >= desde).map(e => [e.id, e]));
+  D.resultados.filter(r => porId.has(r.exame_id)).map(r => ({ ...r, data: porId.get(r.exame_id).data })).sort((a, b) => a.data.localeCompare(b.data) || a.id - b.id)
+    .forEach(r => { const k = norm(r.nome); if (!h.has(k)) h.set(k, { pontos: [] }); const s = h.get(k); s.nome = r.nome; s.pontos.push(r); if (r.unidade) { if (s.unidade && norm(s.unidade) !== norm(r.unidade)) s.mistura = true; s.unidade = r.unidade; } });
+  return h;
+}
+function montarPrompt(o) {
+  const p = pessoa(+V.pessoaEx), d = new Date(); if (o.meses) d.setMonth(d.getMonth() - o.meses); const desde = o.meses ? isoLocal(d) : '', h = historico(desde), dt = x => fmtData(x);
+  // tira dos textos livres os nomes das pessoas cadastradas, CPF, e-mail e telefone
+  const limpa = t => D.pessoas.flatMap(x => [x.nome, ...x.nome.split(/\s+/)]).concat(D.perfis.map(x => x.nome)).filter(n => n.length > 2 && !/^(dos|das)$/i.test(n)).sort((a, b) => b.length - a.length).reduce((s, n) => s.replace(new RegExp(`(?<!\\p{L})${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\p{L})`, 'giu'), 'paciente'), String(t || '').replace(/\S+@\S+\.\w+|\b\d{3}\.?\d{3}\.?\d{3}-\d{2}\b|\(?\b\d{2}\)?\s?9?\d{4}-\d{4}\b/g, '[removido]')).replace(/\s*\n\s*/g, '; ').trim();
+  const L = ['Caso clínico, sem identificação do paciente.', '', `Paciente: ${[p.sexo ? 'sexo ' + p.sexo.toLowerCase() : 'sexo não informado', p.nascimento ? `${idade(p.nascimento)} anos` : 'idade não informada'].join(', ')}.`];
+  if (o.ficha) { L.push(`Condições conhecidas: ${limpa(p.condicoes) || 'não informadas'}.`, `Alergias: ${limpa(p.alergias) || 'não informadas'}.`); if (p.cirurgias) L.push(`Cirurgias e internações: ${limpa(p.cirurgias)}.`);
+    const m = D.medicamentos.filter(x => x.ativo && x.pessoa_id === p.id); L.push(`Medicamentos em uso: ${m.map(x => limpa([x.nome, x.dose, x.horarios.length ? `${x.horarios.length}x ao dia${x.dias_semana.length && x.dias_semana.length < 7 ? `, ${x.dias_semana.length} dias por semana` : ''}` : 'se necessário'].filter(Boolean).join(' '))).join('; ') || 'não informados'}.`); }
+  L.push('', 'Resultados de exames, do mais antigo para o mais recente (↑ acima e ↓ abaixo da referência):');
+  [...h.values()].sort((a, b) => a.nome.localeCompare(b.nome)).filter(s => !o.alterados || s.pontos.some(foraRef)).forEach(s => { const u = s.pontos.at(-1), r = refTexto(u); L.push(`- ${limpa(s.nome)}${r ? ` (referência mais recente: ${r}${u.unidade ? ' ' + u.unidade : ''})` : ''}: ${s.pontos.map(x => `${dt(x.data)}: ${limpa(mostraValor(x))}${x.unidade ? ' ' + x.unidade : ''}${acima(x) ? ' ↑' : abaixo(x) ? ' ↓' : ''}`).join('; ')}`); });
+  if (!h.size) L.push('- sem resultados no período');
+  const la = examesDe().filter(e => e.laudo && e.data >= desde).reverse(); if (la.length) L.push('', 'Laudos:', ...la.map(e => `- ${dt(e.data)}, ${limpa(e.titulo)}: ${limpa(e.laudo)}`));
+  if (o.medidas) { const g = {}; D.medicoes.filter(x => x.pessoa_id === p.id && isoLocal(new Date(x.medido_em)) >= desde).forEach(x => (g[x.tipo] ??= []).push(x)); const k = Object.entries(g);
+    if (k.length) L.push('', 'Medições em casa (até 10 mais recentes de cada):', ...k.map(([t, l]) => `- ${t}: ${l.slice(0, 10).reverse().map(x => `${dt(isoLocal(new Date(x.medido_em)))}: ${fmtN(x.valor)}${x.valor2 ? '/' + fmtN(x.valor2) : ''}`).join('; ')}`)); }
+  L.push('', 'Responda em português, com base em evidências e citando as fontes:', '1. Interprete os resultados alterados e a tendência ao longo do tempo.', '2. Liste as hipóteses mais prováveis, considerando condições e medicamentos em uso.', '3. Aponte interações ou efeitos dos medicamentos que expliquem as alterações.', '4. Indique exames complementares e o intervalo de acompanhamento, conforme as diretrizes.', '5. Destaque sinais de alerta que exijam avaliação rápida.');
+  if (o.pergunta.trim()) L.push('', `Pergunta específica: ${limpa(o.pergunta)}`);
+  return L.join('\n');
+}
+function abrirVera() {
+  if (!examesDe().length) return toast('Cadastre um exame primeiro.');
+  const d = janela('Prompt para o Vera Health', `<p class="dica">O nome não entra no texto, e os nomes cadastrados são trocados por "paciente". Releia antes de colar: outros dados que você digitou podem identificar alguém.</p>
+    <form class="grid"><div class="f"><label for="vp">Período</label><select id="vp">${optar([['0', 'Todo o histórico'], ['12', 'Últimos 12 meses'], ['24', 'Últimos 2 anos'], ['60', 'Últimos 5 anos']], '0')}</select></div>
+    <div class="f"><div class="f check"><input type="checkbox" id="va"><label for="va">Só resultados que já saíram da referência</label></div><div class="f check"><input type="checkbox" id="vf" checked><label for="vf">Condições, alergias e remédios</label></div><div class="f check"><input type="checkbox" id="vm" checked><label for="vm">Medições feitas em casa</label></div></div>
+    <div class="f full"><label for="vq">Pergunta específica (opcional)</label><input id="vq"></div><div class="f full"><label for="vt">Texto</label><textarea id="vt" style="min-height:240px"></textarea></div></form>
+    <div class="linha" style="margin-top:12px"><span class="sp"></span><button class="btn primary" data-copiar>Copiar</button></div><p class="dica">O Vera Health é feito para profissionais de saúde. Use a resposta para preparar a conversa com seu médico, não para mudar o tratamento.</p>`,
+    async b => { if (!('copiar' in b.dataset)) return; const t = $('#vt', d); try { await navigator.clipboard.writeText(t.value); } catch { t.select(); document.execCommand('copy'); } b.textContent = 'Copiado'; setTimeout(() => b.textContent = 'Copiar', 2000); });
+  const g = () => $('#vt', d).value = montarPrompt({ meses: +$('#vp', d).value, alterados: $('#va', d).checked, ficha: $('#vf', d).checked, medidas: $('#vm', d).checked, pergunta: $('#vq', d).value });
+  ['vp', 'va', 'vf', 'vm', 'vq'].forEach(i => $('#' + i, d).addEventListener('input', g)); $('form', d).onsubmit = e => e.preventDefault(); g();
+}
+
+// ---------- gráfico de linha ----------
+function grafico(el, series, ref = {}) {
+  const W = Math.max(280, el.clientWidth), H = 220, m = { l: 44, r: 14, t: 12, b: 26 }, xs = series[0].pts.map(p => p[0]), vals = series.flatMap(s => s.pts.map(p => p[1])).concat([ref.min, ref.max].filter(v => v != null).map(Number));
+  let lo = Math.min(...vals), hi = Math.max(...vals); const folga = (hi - lo || Math.abs(hi) || 1) * .12; lo = lo < 0 ? lo - folga : Math.max(0, lo - folga); hi += folga;
+  const bruto = (hi - lo) / 4, pot = 10 ** Math.floor(Math.log10(bruto)), passo = [1, 2, 2.5, 5, 10].map(k => k * pot).find(k => k >= bruto); lo = Math.floor(lo / passo) * passo; hi = Math.ceil(hi / passo) * passo;
+  const x0 = xs[0], x1 = xs.at(-1), X = t => m.l + (x1 === x0 ? .5 : (t - x0) / (x1 - x0)) * (W - m.l - m.r), Y = v => m.t + (hi - v) / (hi - lo) * (H - m.t - m.b), cor = i => `var(--s${i + 1})`, dc = t => fmtData(isoLocal(new Date(t)));
+  let g = ''; for (let v = lo; v <= hi + passo / 1e3; v += passo) g += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--grade)"/><text x="${m.l - 6}" y="${Y(v) + 4}" text-anchor="end">${fmtN(+v.toFixed(6))}</text>`;
+  const topo = ref.max != null ? Y(+ref.max) : m.t, base = ref.min != null ? Y(+ref.min) : H - m.b, faixa = ref.min != null || ref.max != null ? `<rect x="${m.l}" y="${topo}" width="${W - m.l - m.r}" height="${Math.max(0, base - topo)}" fill="var(--faixa)"/>` : '';
+  el.className = 'graf'; el.innerHTML = `${series.length > 1 ? `<div class="leg">${series.map((s, i) => `<span><i style="background:${cor(i)}"></i>${esc(s.nome)}</span>`).join('')}</div>` : faixa ? '<div class="leg"><span><i style="background:var(--faixa);height:10px"></i>Faixa de referência mais recente</span></div>' : ''}
+    <svg viewBox="0 0 ${W} ${H}" tabindex="0" role="img" aria-label="Gráfico de ${esc(series.map(s => s.nome).join(' e '))}: ${xs.length} registros de ${dc(x0)} a ${dc(x1)}. Os valores estão na lista abaixo.">${faixa}${g}<text x="${m.l}" y="${H - 6}">${dc(x0)}</text><text x="${W - m.r}" y="${H - 6}" text-anchor="end">${dc(x1)}</text>
+    <line class="mira" y1="${m.t}" y2="${H - m.b}" stroke="var(--muted)" visibility="hidden"/>${series.map((s, i) => `<polyline fill="none" stroke="${cor(i)}" stroke-width="2" stroke-linejoin="round" points="${s.pts.map(p => `${X(p[0])},${Y(p[1])}`).join(' ')}"/>${s.pts.length <= 40 ? s.pts.map(p => `<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="4" fill="${cor(i)}" stroke="var(--panel)" stroke-width="2"/>`).join('') : ''}`).join('')}</svg><div class="dicag hidden"></div>`;
+  const svg = $('svg', el), mira = $('.mira', el), dica = $('.dicag', el); let k = xs.length - 1;
+  const mostra = i => { k = i; const x = X(xs[i]), r = svg.getBoundingClientRect(), e = r.width / W; mira.setAttribute('x1', x); mira.setAttribute('x2', x); mira.setAttribute('visibility', 'visible'); dica.classList.remove('hidden'); dica.textContent = ''; const b = document.createElement('b'); b.textContent = series.map(s => fmtN(s.pts[i][1])).join(' / '); dica.append(b, ' · ' + dc(xs[i])); dica.style.left = Math.min(r.width - 70, Math.max(70, x * e)) + 'px'; dica.style.top = svg.offsetTop + Math.min(...series.map(s => Y(s.pts[i][1]))) + 'px'; dica.style.marginTop = '-10px'; };
+  const some = () => { mira.setAttribute('visibility', 'hidden'); dica.classList.add('hidden'); };
+  svg.onpointermove = svg.onpointerdown = e => { const r = svg.getBoundingClientRect(), x = (e.clientX - r.left) * W / r.width; mostra(xs.reduce((b, t, i) => Math.abs(X(t) - x) < Math.abs(X(xs[b]) - x) ? i : b, 0)); };
+  svg.onpointerleave = svg.onblur = some; svg.onfocus = () => mostra(k); svg.onkeydown = e => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) { e.preventDefault(); mostra(Math.min(xs.length - 1, Math.max(0, k + d))); } };
+}
+
+// ---------- casal e usuários ----------
+const convites = () => casal() ? [] : D.casais.filter(c => c.status === 'pendente' && c.convidante !== eu);
+function abrirCasal() {
+  const c = casal(), env = D.casais.find(x => x.status === 'pendente' && x.convidante === eu), cs = convites();
+  janela('Casal', (c ? `<p>Você e <b>${esc(nomePar())}</b> estão vinculados.</p><p class="dica">Cada um vê só o que o outro marcar como compartilhado. Os dois podem remarcar os compromissos do casal. Criança compartilhada fica com os dois: ambos veem e lançam a agenda, os remédios e as medições dela. Fotos e PDFs continuam só com quem enviou.</p><button class="btn danger" data-st="encerrado:${c.id}">Desfazer vínculo</button>`
+    : (cs.map(x => `<div class="aviso info"><b>${esc(x.convidante_nome)}</b> quer vincular a conta com você. Nada do que você já cadastrou passa a aparecer sozinho.<div class="linha" style="margin:8px 0 0"><button class="btn primary small" data-st="ativo:${x.id}">Aceitar</button><button class="btn small" data-st="recusado:${x.id}">Recusar</button></div></div>`).join(''))
+    + (env ? `<p>Convite enviado para <b>${esc(env.convidado_email)}</b>. Ele aparece quando a pessoa entrar no site.</p><button class="btn" data-st="encerrado:${env.id}">Cancelar convite</button>`
+      : `<p class="dica">Convide pelo e-mail. A pessoa precisa ter acesso ao site e aceitar. Depois, vocês escolhem o que compartilhar, registro por registro.</p><form class="linha" id="fCasal"><input type="email" name="e" required placeholder="e-mail da outra pessoa" aria-label="E-mail da outra pessoa" style="flex:1"><button class="btn primary">Convidar</button></form>`)),
+    async (b, d, fim) => { if (!b.dataset.st) return; const [s, id] = b.dataset.st.split(':'); if (s === 'encerrado' && c && !await confirmar('Desfazer vínculo?', 'Vocês deixam de ver os registros um do outro, e tudo o que estava compartilhado volta a ser só de quem criou.' + (criancas().length ? ' O que é de uma criança fica com quem a cadastrou, inclusive o que o outro lançou.' : '') + ' Nada é apagado.', 'Desfazer')) return;
+      await tentar(async () => { await ok(sb.from('casais').update({ status: s }).eq('id', +id).select().single()); fim(); await atualizar(); toast({ ativo: 'Vínculo criado.', recusado: 'Convite recusado.', encerrado: 'Pronto.' }[s]); }); });
+  const f = $('#fCasal'); if (f) f.onsubmit = e => { e.preventDefault(); tentar(async () => { await ok(sb.from('casais').insert({ convidado_email: f.e.value }).select().single()); f.closest('dialog').remove(); await atualizar(); toast('Convite criado.'); }); };
+}
+async function abrirUsuarios() {
+  const l = await tentar(() => ok(sb.from('usuarios_autorizados').select('*').order('criado_em', { ascending: true }))); if (!l) return;
+  janela('Pessoas com acesso', `${l.map(u => `<div class="item"><div class="c"><b>${esc(u.nome || u.email)}</b><small>${esc(u.email)}${u.admin ? ' · administrador' : ''}</small></div>${u.email === email ? '' : `<button class="btn small danger" data-tirar="${esc(u.email)}">Tirar acesso</button>`}</div>`).join('')}
+    <form class="linha" id="fUsu" style="margin-top:12px"><input type="email" name="e" required placeholder="e-mail" aria-label="E-mail" style="flex:1"><input name="n" required placeholder="nome" aria-label="Nome" style="flex:1"><button class="btn primary">Dar acesso</button></form><p class="dica">Cada pessoa vê só os próprios dados. Avise que quem administra o banco no Supabase consegue, tecnicamente, ver tudo.</p>`,
+    async (b, d, fim) => { if (b.dataset.tirar && await confirmar('Tirar acesso?', `${b.dataset.tirar} não poderá mais entrar. Os dados não são apagados.`, 'Tirar')) await tentar(async () => { await ok(sb.from('usuarios_autorizados').delete().eq('email', b.dataset.tirar)); fim(); abrirUsuarios(); }); });
+  const f = $('#fUsu'); f.onsubmit = e => { e.preventDefault(); tentar(async () => { await ok(sb.from('usuarios_autorizados').insert({ email: f.e.value.trim().toLowerCase(), nome: f.n.value.trim() })); f.closest('dialog').remove(); abrirUsuarios(); }); };
+}
+
+// ---------- cliques ----------
+const TAB = { limites_salus: 'limites' };
+document.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return; const s = b.dataset;
+  if ('sair' in s) return sb.auth.signOut({ scope: 'local' }).then(() => location.reload());
+  if (b.id === 'btnCasal' || 'casal' in s) return abrirCasal(); if (b.id === 'btnUsuarios') return abrirUsuarios();
+  if (!b.closest('#telaApp')) return;
+  if (s.aba) return ir(s.aba); if ('carga' in s) return ir('carga'); if ('copia' in s) return abrirCopia();
+  if (s.atalho) return ATALHOS[s.atalho][2]();
+  if ('personalizar' in s) return abrirAtalhos();
+  if (s.novo) return novo(s.novo);
+  if (s.abrir) { const [t, id] = s.abrir.split(':'); const r = D[TAB[t] || t].find(x => x.id === +id); return r ? abrirForm(t, r) : tentar(async () => { await atualizar(); toast('Esse registro não existe mais.'); }); }
+  if (s.ver) return abrirArquivo(s.ver); if ('vera' in s) return abrirVera(); if ('csv' in s) return baixarCsv();
+  if (s.despesa) { const a = D.agenda.find(x => x.id === +s.despesa); return abrirForm('despesas', null, { agenda_id: a.id, categoria: CATEG[a.tipo], descricao: a.titulo, fornecedor: a.profissional || a.local, pessoa_id: a.pessoa_id, data_despesa: isoLocal(new Date(a.inicio)) }, () => tentar(async () => { if (a.situacao === 'Agendado') { await ok(sb.from('agenda').update({ situacao: 'Realizado' }).eq('id', a.id)); await atualizar(); } })); }
+  if (s.semcusto) { const a = D.agenda.find(x => x.id === +s.semcusto); return tentar(async () => { await ok(sb.from('despesas').insert({ agenda_id: a.id, categoria: CATEG[a.tipo], descricao: a.titulo, pessoa_id: a.pessoa_id, data_despesa: isoLocal(new Date(a.inicio)), situacao: 'Não pedir', observacoes: 'Sem custo' })); await atualizar(); }); }
+  if (s.dose) { const [id, h, sit] = s.dose.split('|'), m = D.medicamentos.find(x => x.id === +id); b.disabled = true; return tentar(async () => { try { await ok(sb.from('doses').insert({ medicamento_id: m.id, data: hoje(), horario: h || null, situacao: sit, quantidade: m.qtd_por_dose })); } finally { await atualizar(); } }).then(() => b.disabled = false); }
+  if (s.desfaz) return tentar(async () => { await ok(sb.from('doses').delete().eq('id', +s.desfaz)); await atualizar(); });
+  if (s.comprei) { const m = D.medicamentos.find(x => x.id === +s.comprei), d = janela(`Comprei ${m.nome}`, `<form class="linha"><input name="q" inputmode="decimal" required placeholder="Quantas unidades" aria-label="Quantas unidades" style="flex:1"><button class="btn primary">Somar ao estoque</button></form>`);
+    $('form', d).onsubmit = ev => { ev.preventDefault(); tentar(async () => { const q = lerNum(ev.target.q.value); if (!(q > 0)) throw new Error('Informe a quantidade.'); await ok(sb.from('medicamentos').update({ estoque: Math.max(0, Number(m.estoque || 0)) + q }).eq('id', m.id)); d.remove(); await atualizar(); toast('Estoque atualizado. Lance a nota em Ressarcimento.'); }); }; return; }
+  if (s.enviada) { const d = D.despesas.find(x => x.id === +s.enviada); return (async () => { if (d.pendencias.length && !await confirmar('Marcar mesmo com pendências?', `Falta resolver: ${d.pendencias.join('; ')}. O pedido pode ser indeferido.`, 'Marcar')) return; await tentar(async () => { await ok(sb.from('despesas').update({ situacao: 'Enviada', data_envio: hoje() }).eq('id', d.id)); await atualizar(); }); })(); }
+  if (s.mes) { if (s.mes === '0') { V.mes = hoje().slice(0, 7); V.dia = hoje(); } else { const [y, m] = V.mes.split('-').map(Number); V.mes = isoLocal(new Date(y, m - 1 + +s.mes, 1)).slice(0, 7); } return desenhar(); }
+  if ('quem' in s) { V.quem = s.quem; V.pessoaMed = V.pessoaEx = +s.quem || ''; return desenhar(); }
+  if (s.juntar) { const p = pessoa(+s.juntar); return (async () => { if (await confirmar(`Compartilhar ${p.nome}?`, `${nomePar()} passa a ver a ficha, a agenda, os remédios, as medições e os exames de ${p.nome}, inclusive o que já foi lançado. Os dois poderão lançar.`, 'Compartilhar')) await tentar(async () => { await ok(sb.from('pessoas').update({ visibilidade: 'casal' }).eq('id', p.id).select().single()); await atualizar(); toast('Compartilhada.'); }); })(); }
+  const troca = { dia: 'dia', tipomed: 'tipoMed', sub: 'sub', filtro: 'filtro', subex: 'subEx', exame: 'exame' }; for (const k in troca) if (k in s) { V[troca[k]] = s[k]; return desenhar(); }
+});
+document.addEventListener('change', e => { const m = { pessoaMed: 'pessoaMed', pessoaEx: 'pessoaEx', selExame: 'exame', ano: 'ano' }[e.target.id]; if (m) { V[m] = e.target.value; desenhar(); } });
+
+// ---------- entrada ----------
+const mostrar = id => ['telaLogin', 'telaSemAcesso', 'telaApp'].forEach(t => $('#' + t).classList.toggle('hidden', t !== id));
+$('#formLogin').onsubmit = async e => { e.preventDefault(); const b = $('button', e.target), m = $('#loginMsg'); b.disabled = true; const { error } = await sb.auth.signInWithOtp({ email: $('#loginEmail').value.trim().toLowerCase(), options: { emailRedirectTo: location.origin + location.pathname } }); b.disabled = false; m.className = 'msg ' + (error ? 'err' : 'ok'); m.textContent = error ? 'Não foi possível enviar: ' + explicar(error) : 'Pronto! Abra seu e-mail e clique no link para entrar.'; };
+let iniciado = false;
+async function iniciar(session) {
+  if (iniciado && session?.user.id !== eu) return location.reload(); // saiu ou trocou de conta em outra aba: limpa a tela
+  if (!session) { if (erroLink) { $('#loginMsg').className = 'msg err'; $('#loginMsg').textContent = 'O link de entrada venceu ou já foi usado. Peça outro.'; } return mostrar('telaLogin'); }
+  if (iniciado) return; iniciado = true; eu = session.user.id; email = session.user.email.toLowerCase();
+  try {
+    const u = (await ok(sb.from('usuarios_autorizados').select('*').eq('email', email)))[0]; if (!u) { $('#semEmail').textContent = email; return mostrar('telaSemAcesso'); }
+    admin = u.admin; await carregar(); const nome = u.nome || email.split('@')[0];
+    if (!D.perfis.some(p => p.id === eu)) { await ok(sb.from('perfis').insert({ nome })); if (!D.pessoas.some(meu)) await ok(sb.from('pessoas').insert({ nome, parentesco: 'Eu' })); await carregar(); }
+    $('#quem').textContent = D.perfis.find(p => p.id === eu)?.nome || nome; $('#btnUsuarios').classList.toggle('hidden', !admin); mostrar('telaApp'); desenhar();
+    let espera; const rel = () => { clearTimeout(espera); espera = setTimeout(recarrega, 300); }; // vários avisos seguidos viram uma atualização só
+    const recarrega = () => { if (!$('dialog[open]') && !CG.andando) tentar(async () => { await carregar(); if (!document.activeElement?.matches('#tela :is(input,textarea,select)')) desenhar(); }); }; // não redesenha enquanto a pessoa digita
+    ['agenda', 'casais', 'medicamentos', 'doses'].reduce((c, table) => c.on('postgres_changes', { event: '*', schema: 'public', table }, rel), sb.channel('casal')).subscribe();
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) rel(); });
+  } catch (e) { iniciado = false; mostrar('telaLogin'); $('#loginMsg').className = 'msg err'; $('#loginMsg').textContent = explicar(e) + ' Se continuar, recarregue a página.'; }
+}
+// só depois de todos os arquivos do site carregarem; e fora do callback, porque chamar o banco ali dentro trava a biblioteca
+document.addEventListener('DOMContentLoaded', () => sb.auth.onAuthStateChange((_, s) => setTimeout(() => iniciar(s), 0)));

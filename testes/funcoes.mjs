@@ -1,0 +1,79 @@
+// Testa as funções de leitura e cálculo do site fora do navegador.
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+const nada = new Proxy(function () {}, { get: (t, k) => k === Symbol.toPrimitive ? () => '' : nada, set: () => true, apply: () => nada, construct: () => nada });
+const g = { console, Blob, TextEncoder, supabase: { createClient: () => ({ auth: { onAuthStateChange() {} } }) }, document: { querySelector: () => nada, querySelectorAll: () => [], addEventListener() {} }, location: { hash: '', search: '' }, setTimeout, matchMedia: () => ({ matches: false }) };
+vm.createContext(g);
+const F = vm.runInContext(['app.js', 'carga.js', 'salus.js', 'copia.js'].map(f => readFileSync(new URL('../' + f, import.meta.url), 'utf8').replace("'use strict';", '')).join('\n')
+  + '\n;eu = "a"; ({ D, V, lerNum, fmtN, linhaRes, refTexto, lerResultados, acharResultados, acharPessoa, acharValor, acharData, identificar, extrair, montarPrompt, cruzarSalus, explicar, idade, meusAtalhos, itemDose, isoLocal, conferir, csv, crc32, montarZip, nomesDocs, planilhas, avisoCopia })', g);
+let ok = 0, ruim = 0;
+const t = (n, a, b) => { const x = JSON.stringify(a), y = JSON.stringify(b); x === y ? ok++ : (ruim++, console.log('FALHOU:', n, '\n  veio    ', x, '\n  esperado', y)); };
+const falha = (n, f, re) => { try { f(); t(n, 'não deu erro', ''); } catch (e) { t(n, re.test(e.message), true); } };
+
+// --- números
+for (const [s, v] of [['1.234,56', 1234.56], ['1234,5', 1234.5], ['1234.56', 1234.56], ['1.234', 1234], ['0.123', .123], ['R$ 10,00', 10], ['-0,5', -.5], ['', null]]) t('lerNum ' + s, F.lerNum(s), v);
+for (const s of ['1,234.56', 'abc', '1,2,3', '12a']) t('lerNum recusa ' + s, Number.isNaN(F.lerNum(s)), true);
+t('número muito pequeno não vira zero', F.fmtN(.00012), '0,00012');
+
+// --- resultados de exame
+const volta = l => F.lerResultados(l).map(F.linhaRes).join('\n');
+for (const l of ['X; 0,00012; g; 0,0005-1,23456', 'Glicose; 92; mg/dL; 70-99', 'Leucócitos; 6500; /mm³; 4000-10000', 'BE; -1; mmol/L; -2 a 2', 'BE; -3; mmol/L; -5 a -1', 'Anti-HBs; Reagente', 'TSH; < 0,01; µUI/mL; 0,4-4', 'HDL; 45; mg/dL; acima de 40']) t('reabrir e salvar não muda: ' + l, volta(l), l);
+t('≥ e ≤', F.lerResultados('A; 1; u; ≥ 40\nB; 1; u; ≤ 5').map(r => [r.ref_min, r.ref_max]), [[40, null], [null, 5]]);
+falha('referência trocada', () => F.lerResultados('A; 1; u; 9-2'), /maior que a máxima/);
+const le = l => F.acharResultados(l);
+for (const [l, r] of [['TSH < 0,01 µUI/mL 0,4 a 4,0', 'TSH; < 0,01; µUI/mL; 0,4-4'], ['TSH 2,35 µUI/mL 0,4 a 4,0', 'TSH; 2,35; µUI/mL; 0,4-4'], ['VITAMINA B12 350 pg/mL 200 a 900', 'VITAMINA B12; 350; pg/mL; 200-900'],
+  ['T4 LIVRE 1,2 ng/dL 0,7 a 1,8', 'T4 LIVRE; 1,2; ng/dL; 0,7-1,8'], ['CA 125 12,5 U/mL até 35', 'CA 125; 12,5; U/mL; até 35'], ['CA 19-9 8,0 U/mL até 37', 'CA 19-9; 8; U/mL; até 37'], ['25-HIDROXIVITAMINA D 32 ng/mL', '25-HIDROXIVITAMINA D; 32; ng/mL'],
+  ['HEMOGLOBINA GLICADA 5,6 %', 'HEMOGLOBINA GLICADA; 5,6; %'], ['Hemoglobina: 14,2 g/dL 13,0 a 17,0', 'Hemoglobina; 14,2; g/dL; 13-17'], ['Leucócitos 6.500 /mm³ 4.000 a 10.000', 'Leucócitos; 6500; /mm³; 4000-10000'], ['Glicose; jejum 92 mg/dL', 'Glicose, jejum; 92; mg/dL'],
+  ['LDL Colesterol..... 128 mg/dL', 'LDL Colesterol; 128; mg/dL'], ['Ferritina 80 μg/L 30 a 400', 'Ferritina; 80; μg/L; 30-400'],
+  ['Homens: 13,0 a 17,0 g/dL', ''], ['Homens 17,0 g/dL', ''], ['Mulheres 15,0 g/dL', ''], ['Adultos 99 mg/dL', ''], ['Crianças: 100 mg/dL', ''], ['Diabetes: 126 mg/dL', ''], ['Valor de referência: 70 a 99 mg/dL', ''], ['Resultado anterior: 95 mg/dL', ''], ['Hemoglobina 14,2 13,0 a 17,0 g/dL', ''], ['Neutrófilos 60 3.900 /mm³', '']]) t('ler: ' + l, le(l), r);
+
+// --- pessoas, datas e valores nos documentos
+F.D.pessoas = [{ id: 1, dono: 'a', nome: 'Ana (mãe' }, { id: 2, dono: 'a', nome: 'Rosa dos Santos', nascimento: '1980-12-28' }, { id: 3, dono: 'b', nome: 'Beto' }];
+t('nome com parêntese não quebra', F.acharPessoa('paciente ana mae'), 1); t('apelido entre parênteses não é exigido', F.acharPessoa('paciente: ana'), 1); t('nome completo', F.acharPessoa('paciente: rosa maria dos santos'), 2); t('pessoa do par não entra', F.acharPessoa('beto'), '');
+t('valor total, não o imposto', F.acharValor('valor aproximado dos tributos 12,00 valor total r$ 1.050,40'), '1.050,40');
+t('ignora nascimento', F.acharData('nascimento: 01/02/2001 emissao: 05/11/2026', /emiss/), '2026-11-05'); t('data impossível', F.acharData('emissao 31/02/2026', /emiss/), '');
+for (const [x, r] of [['receituario uso oral', 'Receita'], ['danfe nota fiscal de consumidor', 'Despesa'], ['resultado glicose valor de referencia', 'Exame'], ['solicito hemograma', 'Requisição'], ['bom dia', undefined]]) t('identificar ' + x, F.identificar(x)?.[0], r);
+
+// --- prompt sem identificação
+const h = new Date(), aniv = new Date(h.getFullYear() - 40, h.getMonth(), h.getDate()), amanha = new Date(h.getFullYear() - 40, h.getMonth(), h.getDate() + 1);
+t('idade no dia do aniversário', F.idade(F.isoLocal(aniv)), 40); t('idade na véspera', F.idade(F.isoLocal(amanha)), 39);
+F.D.pessoas[1].nascimento = F.isoLocal(aniv); F.V.pessoaEx = 2; F.D.exames = [{ id: 9, pessoa_id: 2, dono: 'a', data: '2026-01-02', titulo: 'Laudo dos rins', laudo: 'Rosa: aumento dos rins. CPF 123.456.789-09, rosa@x.com, (51) 99999-8888.' }];
+const pr = F.montarPrompt({ meses: 0, ficha: true, medidas: true, pergunta: '' });
+t('tira nome, CPF, e-mail e telefone', /rosa|santos|123\.456|@|99999/i.test(pr), false); t('não estraga o texto', pr.includes('Laudo dos rins: paciente: aumento dos rins.'), true); t('idade certa no prompt', pr.includes('40 anos'), true);
+
+// --- conferência com o Salus
+const d = o => [{ id: 1, dono: 'a', descricao: 'Remédio', valor: 100, data_despesa: '2026-11-05', situacao: 'Enviada', comprovante_numero: '123', pessoa_id: 2, ...o }], cruza = (o, l) => { F.D.despesas = d(o); return F.cruzarSalus(l); };
+t('pago com valor menor', cruza({}, '123 05/11/2026 R$ 100,00 Pago R$ 80,00').mudar.map(x => [x.novo, x.usar]), [[{ situacao: 'Paga', valor_pago: 80 }, true]]);
+t('não confunde limite com valor pago', cruza({}, '123 05/11/2026 R$ 100,00 Pago R$ 1.372,74').mudar.map(x => x.novo), [{ situacao: 'Paga', valor_pago: 100 }]);
+t('não volta de paga para enviada sem conferir', cruza({ situacao: 'Paga', valor_pago: 100 }, '123 05/11/2026 R$ 100,00 Enviado').mudar.map(x => [x.novo.situacao, x.usar]), [['Enviada', false]]);
+t('devolvida depois de enviada vem marcada', cruza({}, '123 05/11/2026 R$ 100,00 Em Correção').mudar.map(x => [x.novo.situacao, x.usar]), [['Devolvida', true]]);
+
+// --- telas e mensagens
+t('horário do par não vira código', /<img/.test(F.itemDose({ m: { id: 1, dono: 'b', nome: 'x' }, h: '<img src=x>' })), false);
+F.D.perfis = [{ id: 'a', nome: 'Ana', atalhos: ['agenda', 'constructor', 'toString', 'naoexiste'] }]; t('atalho desconhecido é ignorado', F.meusAtalhos(), ['agenda']);
+for (const m of ['new row for relation "x" violates check constraint "y"', 'invalid input syntax for type date: "x"', 'JSON object requested, multiple (or no) rows returned', 'JWT expired', 'email rate limit exceeded', 'For security purposes, you can only request this after 45 seconds.', 'TypeError: Failed to fetch', 'Load failed', 'update or delete on table "x" violates foreign key constraint "y"', 'insert or update on table "x" violates foreign key constraint "y"', 'mime type text/html is not supported', 'Email address "x" is invalid'])
+  t('mensagem em português: ' + m, F.explicar(new Error(m)) !== m, true);
+t('mensagem do banco em português passa', F.explicar(new Error('Informe o e-mail da outra pessoa.')), 'Informe o e-mail da outra pessoa.');
+
+// --- cópia de segurança
+for (const k in F.D) F.D[k] = [];
+t('conferência do zip', F.crc32(new TextEncoder().encode('123456789')).toString(16), 'cbf43926');
+{ const b = new Blob(['olá']), z = Buffer.from(await F.montarZip([{ nome: 'Remédio.txt', corpo: b, crc: 7 }, { nome: 'b', corpo: b, crc: 8 }], new Date(2026, 11, 28, 10, 20, 30)).arrayBuffer()), f = z.subarray(-22);
+  t('zip: fim aponta para o índice', [f.readUInt32LE(0), f.readUInt16LE(10), z.readUInt32LE(f.readUInt32LE(16)), f.readUInt32LE(12) + f.readUInt32LE(16) + 22], [0x06054b50, 2, 0x02014b50, z.length]);
+  t('zip: começo e data', [z.readUInt32LE(0), z.readUInt16LE(6), z.readUInt16LE(12) >> 9, z.readUInt16LE(12) >> 5 & 15, z.readUInt16LE(12) & 31, z.readUInt16LE(10) >> 11], [0x04034b50, 0x800, 46, 12, 28, 10]); }
+t('planilha: texto não vira fórmula e número negativo fica', F.csv([['=1+1', '-3,5', '-x', 'a"b', null]]), '\ufeff"\'=1+1";"-3,5";"\'-x";"a""b";""');
+const dia = n => { const d = new Date(); d.setDate(d.getDate() - n); return d.toISOString(); }, aviso = (criado, copia, meus = true) => { F.D.perfis = [{ id: 'a', nome: 'Ana', criado_em: dia(criado), copia_em: copia == null ? null : dia(copia) }, { id: 'b', nome: 'Beto', criado_em: dia(99), copia_em: dia(99) }]; F.D.agenda = [{ dono: meus ? 'a' : 'b' }]; return F.avisoCopia().replace(/<[^>]+>/g, '').replace(' Baixar cópia', ''); };
+t('sem aviso antes de 7 dias', [aviso(6), aviso(90, 6), aviso(90, 0)], ['', '', '']);
+t('aviso no sétimo dia', [aviso(7), aviso(90, 7), aviso(90, 30)], ['Você ainda não baixou uma cópia de segurança dos seus dados.', 'Sua última cópia de segurança foi há 7 dias.', 'Sua última cópia de segurança foi há 30 dias.']);
+t('sem dados próprios, sem aviso', aviso(90, null, false), '');
+F.D.agenda = []; F.D.pessoas = [{ id: 1, dono: 'a', nome: 'Ana', visibilidade: 'casal', salus: 'titular' }, { id: 2, dono: 'b', nome: 'Beto' }]; F.D.exames = [1, 2].map(id => ({ id, dono: 'a', pessoa_id: 1, titulo: 'Raio X: "tórax"/perfil', data: '2026-02-01', arquivo: `a/${id}.pdf` }));
+F.D.despesas = [{ id: 1, dono: 'a', pessoa_id: 1, categoria: 'Coparticipação', descricao: 'Plano', valor: 1234.5, comprovante_arquivo: 'a/n.jpg', pagamento_arquivo: 'a/p.pdf', cpf_ok: true, pendencias: ['x', 'y'] }, { id: 2, dono: 'b', descricao: 'do par', comprovante_arquivo: 'b/n.jpg', pendencias: [] }]; F.D.receitas = []; F.D.medicamentos = [{ id: 1, dono: 'a', nome: 'R', horarios: ['08:00', '20:00'], dias_semana: [1, 3], qtd_por_dose: 1 }]; F.D.medicoes = []; F.D.limites = [{ id: 1, dono: 'a', desde: '2026-10-01', limite_mensal: 1372.74 }];
+F.D.resultados = [{ id: 1, dono: 'a', exame_id: 1, nome: 'BE', valor: -3.12345, unidade: 'mmol/L', ref_min: -2, ref_max: 2 }];
+t('nomes dos documentos', [...F.nomesDocs()], [['a/n.jpg', 'documentos/sem data - Despesa - Ana - Plano.jpg'], ['a/p.pdf', 'documentos/sem data - Pagamento - Ana - Plano.pdf'], ['a/1.pdf', 'documentos/2026-02-01 - Exame - Ana - Raio X tórax perfil.pdf'], ['a/2.pdf', 'documentos/2026-02-01 - Exame - Ana - Raio X tórax perfil (2).pdf']]);
+{ const p = Object.fromEntries(F.planilhas(F.nomesDocs(), [{ data: '2026-12-01', horario: '08:00', medicamento_id: 1, situacao: 'Tomei', quantidade: 1 }]).map(([n, [c, ...l]]) => [n, l.map(r => Object.fromEntries(r.map((v, i) => [c[i], v])))]));
+  t('planilhas com dados', Object.keys(p), ['Fichas', 'Remédios', 'Despesas', 'Exames', 'Limites do Salus', 'Resultados de exames', 'Doses']);
+  t('só o que é meu', [p.Fichas.length, p.Despesas.length], [1, 1]);
+  t('ficha', [p.Fichas[0]['No Salus, esta pessoa é'], p.Fichas[0]['Quem pode ver']], ['Titular', 'Casal']);
+  t('despesa', ['Valor pago (R$)', 'Tem o CPF do beneficiário', 'Foto ou PDF do documento', 'Pendências'].map(k => p.Despesas[0][k]), ['1234,5', 'Sim', 'documentos/sem data - Despesa - Ana - Plano.jpg', 'x | y']);
+  t('remédio, limite, resultado e dose', [p['Remédios'][0]['Horários'], p['Remédios'][0]['Dias (nenhum marcado = todos)'], p['Limites do Salus'][0]['Vale a partir do mês'], p['Resultados de exames'][0].Valor, p.Doses[0]['Remédio']], ['08:00, 20:00', 'Seg, Qua', '10/2026', '-3,12345', 'R']); }
+console.log(`${ok} passaram, ${ruim} falharam`); process.exit(ruim ? 1 : 0);

@@ -1,0 +1,142 @@
+import { criar, como, ANA, BETO, CAIO, INTRUSO } from './base.mjs';
+const db = await criar('2026-12-28'); let ok = 0, ruim = 0;
+const t = (n, c, extra) => { c ? ok++ : (ruim++, console.log('FALHOU:', n, extra ?? '')); };
+const erro = async (n, p, re) => { try { await p; t(n, false, 'não deu erro'); } catch (e) { t(n, !re || re.test(e.message), e.message); } };
+const q = (u, s, a) => como(db, u, s, a);
+const um = async (u, s, a) => (await q(u, s, a))[0];
+
+// --- acesso
+await erro('anônimo não lê', q(null, 'select * from pessoas'), /permission denied/);
+t('não autorizado não vê', (await q(INTRUSO, 'select * from usuarios_autorizados')).length === 0);
+await erro('não autorizado não grava', q(INTRUSO, `insert into pessoas(nome) values('x')`), /row-level security/);
+await erro('comum não dá acesso', q(BETO, `insert into usuarios_autorizados(email) values('z@z.com')`), /row-level security/);
+t('admin dá acesso', (await q(ANA, `insert into usuarios_autorizados(email) values('z@z.com') returning email`)).length === 1);
+await q(ANA, `delete from usuarios_autorizados where email='ana@teste.com'`);
+t('admin não se rebaixa', (await q(ANA, `update usuarios_autorizados set admin=false where email='ana@teste.com' returning 1`)).length === 0);
+t('admin muda o acesso de outro', (await q(ANA, `update usuarios_autorizados set nome='Zé' where email='z@z.com' returning 1`)).length === 1);
+await erro('comum não vira admin', q(BETO, `insert into usuarios_autorizados(email,admin) values('beto2@teste.com',true)`), /row-level/);
+t('comum não se promove', (await q(BETO, `update usuarios_autorizados set admin=true returning 1`)).length === 0);
+t('admin não se exclui', (await q(ANA, 'select 1 from usuarios_autorizados where admin')).length === 1);
+for (const [u, n] of [[ANA, 'Ana'], [BETO, 'Beto'], [CAIO, 'Caio']]) await q(u, 'insert into perfis(nome) values($1)', [n]);
+
+await q(ANA, `update perfis set atalhos='{agenda,despesa}'`);
+t('atalhos são de cada um', (await um(ANA, 'select atalhos from perfis')).atalhos.join() === 'agenda,despesa' && (await um(BETO, 'select atalhos from perfis')).atalhos === null);
+
+t('data da cópia vale a hora do banco', (await um(ANA, "update perfis p set copia_em = j.copia_em from json_populate_record(null::perfis, '{\"copia_em\":\"now\"}') j returning p.copia_em > now() - interval '1 minute' and p.copia_em <= now() as c")).c);
+t('data da cópia é de cada um', (await um(BETO, 'select copia_em from perfis')).copia_em === null);
+
+// --- casal
+const pa = (await um(ANA, `insert into pessoas(nome,salus) values('Ana','titular') returning id`)).id;
+const pb = (await um(BETO, `insert into pessoas(nome,salus) values('Beto','titular') returning id`)).id;
+await q(ANA, `insert into agenda(titulo,inicio,visibilidade,pessoa_id) values('Segredo',now(),'eu',$1),('Juntos',now(),'casal',$1)`, [pa]);
+t('sem vínculo ninguém vê', (await q(BETO, 'select * from agenda')).length === 0);
+await erro('não convida a si mesmo', q(ANA, `insert into casais(convidado_email) values('Ana@teste.com')`), /outra pessoa/);
+const c1 = (await um(ANA, `insert into casais(convidado_email,status,convidado) values(' BETO@teste.com ','ativo',$1) returning *`, [BETO]));
+t('convite nasce pendente', c1.status === 'pendente' && c1.convidado === null && c1.convidante_nome === 'Ana', c1);
+t('pendente ainda não compartilha', (await q(BETO, 'select * from agenda')).length === 0);
+await erro('quem convida não aceita', q(ANA, `update casais set status='ativo' where id=$1`, [c1.id]), /não permitida/);
+t('terceiro não enxerga convite', (await q(CAIO, `update casais set status='ativo' returning id`)).length === 0);
+t('convidado aceita', (await um(BETO, `update casais set status='ativo' returning convidado`)).convidado === BETO);
+const v = await q(BETO, 'select * from agenda');
+t('par vê só o que é do casal', v.length === 1 && v[0].titulo === 'Juntos', v);
+t('terceiro continua sem ver', (await q(CAIO, 'select * from agenda')).length === 0);
+t('ficha privada não aparece', (await q(BETO, 'select * from pessoas')).length === 1);
+t('par vê o nome', (await q(BETO, 'select nome from perfis')).length === 2);
+t('par remarca evento do casal', (await q(BETO, `update agenda set inicio=now()+interval '1 day' where titulo='Juntos' returning id`)).length === 1);
+await erro('par não esconde evento', q(BETO, `update agenda set visibilidade='eu' where titulo='Juntos'`), /Só quem criou|row-level/);
+await erro('par não toma posse', q(BETO, `update agenda set dono=$1 where titulo='Juntos'`, [BETO]), /dono/);
+t('par não exclui', (await q(BETO, `delete from agenda returning id`)).length === 0);
+await erro('não usa ficha alheia', q(BETO, `insert into agenda(titulo,inicio,pessoa_id) values('x',now(),$1)`, [pa]), /foreign key/);
+await erro('não grava em nome do outro', q(BETO, `insert into agenda(titulo,inicio,dono) values('x',now(),$1)`, [ANA]), /row-level/);
+await erro('vínculo único', q(BETO, `insert into casais(convidado_email) values('caio@teste.com')`), /vínculo ativo/);
+const c2 = await um(CAIO, `insert into casais(convidado_email) values('beto@teste.com') returning id`);
+await erro('não aceita segundo vínculo', q(BETO, `update casais set status='ativo' where id=$1`, [c2.id]), /vínculo ativo/);
+
+// --- remédios e estoque
+const m = (await um(ANA, `insert into medicamentos(nome,estoque,qtd_por_dose,horarios,visibilidade,pessoa_id) values('Losartana',10,2,'{08:00}','casal',$1) returning id`, [pa])).id;
+const est = async () => Number((await um(ANA, 'select estoque from medicamentos where id=$1', [m])).estoque);
+await q(ANA, `insert into doses(medicamento_id,data,horario,situacao,quantidade) values($1,'2026-12-28','08:00','Tomei',2)`, [m]);
+t('tomar baixa estoque', await est() === 8, await est());
+await erro('dose não repete', q(ANA, `insert into doses(medicamento_id,data,horario,situacao) values($1,'2026-12-28','08:00','Tomei')`, [m]), /duplicate/);
+await q(ANA, `update doses set situacao='Pulei'`); t('trocar para pulei devolve', await est() === 10, await est());
+await q(ANA, `update doses set situacao='Tomei'`); await q(ANA, `delete from doses`); t('desfazer devolve', await est() === 10, await est());
+await q(ANA, `insert into doses(medicamento_id,data,situacao) values($1,'2026-12-28','Tomei')`, [m]);
+t('par vê dose do remédio compartilhado', (await q(BETO, 'select * from doses')).length === 1);
+for (const h of ['<img src=x onerror=alert(1)>', '8:00', '24:00', '08:00|x', '']) await erro('horário inválido ' + h, q(BETO, 'insert into medicamentos(nome,horarios) values($1,$2)', ['x', [h]]), /medicamentos_horarios_formato/);
+await erro('horário nulo', q(BETO, `insert into medicamentos(nome,horarios) values('x',array[null]::text[])`), /medicamentos_horarios_formato/);
+t('horários válidos', (await q(BETO, `insert into medicamentos(nome,horarios) values('x','{}'),('y','{00:00,23:59}') returning 1`)).length === 2);
+await erro('par não registra dose', q(BETO, `insert into doses(medicamento_id,data,situacao) values($1,'2026-12-28','Tomei')`, [m]), /foreign key|row-level/);
+await erro('pressão exige dois valores', q(ANA, `insert into medicoes(tipo,valor) values('Pressão',120)`), /check/);
+
+// --- ressarcimento
+const rec = async (o = {}) => { const x = { pessoa_id: pa, data_emissao: '2026-12-01', profissional: 'Dra. X', registro: 'CRM 1', itens: 'Losartana', em_nome_ok: true, legivel_ok: true, arquivo: 'a/r.pdf', uso_continuo: false, ...o };
+  const k = Object.keys(x); return (await um(ANA, `insert into receitas(${k}) values(${k.map((_, i) => '$' + (i + 1))}) returning id`, Object.values(x))).id; };
+const desp = async (o = {}) => { const x = { pessoa_id: pa, categoria: 'Medicamento', descricao: 'd', fornecedor: 'Farmácia', data_despesa: '2026-12-10', valor: 50, comprovante_tipo: 'Nota fiscal', comprovante_numero: '1', comprovante_arquivo: 'a/n.pdf', cpf_ok: true, exclusiva_ok: true, requisitos_ok: true, ...o };
+  const k = Object.keys(x); const id = (await um(ANA, `insert into despesas(${k}) values(${k.map((_, i) => '$' + (i + 1))}) returning id`, Object.values(x))).id;
+  return um(ANA, 'select * from despesas_conferidas where id=$1', [id]); };
+const so = (n, d, re) => t(n, d.pendencias.length === 1 && re.test(d.pendencias[0]), d.pendencias);
+const limpo = (n, d) => t(n, d.pendencias.length === 0, d.pendencias);
+const r1 = await rec();
+limpo('medicamento completo', await desp({ receita_id: r1 }));
+so('sem receita', await desp(), /Falta a receita/);
+limpo('30 dias exatos', await desp({ receita_id: await rec({ data_emissao: '2026-11-10' }) }));
+so('31 dias', await desp({ receita_id: await rec({ data_emissao: '2026-11-09' }) }), /31 dias/);
+limpo('uso contínuo 12 meses', await desp({ receita_id: await rec({ data_emissao: '2025-12-10', uso_continuo: true }) }));
+so('uso contínuo vencido', await desp({ receita_id: await rec({ data_emissao: '2025-12-09', uso_continuo: true }) }), /12 meses/);
+so('nota antes da receita', await desp({ receita_id: await rec({ data_emissao: '2026-12-11' }) }), /anterior/);
+so('receita sem CRM', await desp({ receita_id: await rec({ registro: null }) }), /CRM/);
+so('nota com outros itens', await desp({ receita_id: r1, exclusiva_ok: false }), /só os medicamentos/);
+so('sem CPF', await desp({ receita_id: r1, cpf_ok: false }), /CPF/);
+so('sem arquivo', await desp({ receita_id: r1, comprovante_arquivo: null }), /Anexar/);
+so('recibo não serve para remédio', await desp({ receita_id: r1, comprovante_tipo: 'Receita Saúde' }), /Só vale nota/);
+const pn = (await um(ANA, `insert into pessoas(nome) values('Tia') returning id`)).id;
+so('não dependente', await desp({ pessoa_id: pn, receita_id: await rec({ pessoa_id: pn }) }), /não está como titular/);
+so('pessoas diferentes', await desp({ receita_id: await rec({ pessoa_id: pn }) }), /pessoas diferentes/);
+limpo('consulta com Receita Saúde, sem receita médica', await desp({ categoria: 'Consulta médica', comprovante_tipo: 'Receita Saúde', servico_ok: true }));
+so('consulta sem especificar serviço', await desp({ categoria: 'Consulta médica' }), /especifica/);
+limpo('consulta em 01/10', await desp({ categoria: 'Consulta médica', servico_ok: true, data_despesa: '2026-10-01' }));
+so('consulta em 30/09', await desp({ categoria: 'Psicoterapia', servico_ok: true, data_despesa: '2026-09-30' }), /outubro/);
+const vac = await desp({ categoria: 'Vacina', receita_id: r1 }); limpo('vacina completa', vac); t('vacina avisa', /vacinas/.test(vac.avisos[0]), vac.avisos);
+so('vacina sem receita', await desp({ categoria: 'Vacina' }), /Falta a receita/);
+so('hospitalar sem requisição', await desp({ categoria: 'Serviço hospitalar' }), /Falta a receita/);
+so('coparticipação sem pagamento', await desp({ categoria: 'Coparticipação', comprovante_tipo: 'Boleto ou extrato' }), /pagamento/);
+limpo('coparticipação completa', await desp({ categoria: 'Coparticipação', comprovante_tipo: 'Boleto ou extrato', pagamento_arquivo: 'a/p.pdf', cpf_ok: false, comprovante_numero: null }));
+const d25 = await desp({ data_despesa: '2025-06-10', receita_id: await rec({ data_emissao: '2025-06-01' }) });
+so('prazo de 2025 encerrado', d25, /Prazo encerrado em 31\/01\/2026/);
+limpo('não pedir não gera pendência', await desp({ situacao: 'Não pedir', valor: null, receita_id: null }));
+const vazia = await um(ANA, `insert into despesas(categoria,descricao) values('Medicamento','só o nome') returning id`);
+t('incompleta é aceita e marcada', (await um(ANA, 'select pendencias from despesas_conferidas where id=$1', [vazia.id])).pendencias.length >= 8);
+await q(ANA, `insert into despesas(categoria,descricao,visibilidade,pessoa_id,receita_id) values('Medicamento','compart','casal',$1,$2)`, [pa, r1]);
+const dv = await q(BETO, 'select * from despesas_conferidas');
+t('par vê despesa compartilhada, sem a receita privada', dv.length === 1 && dv[0].avisos.some(a => /não foi compartilhada/.test(a)), dv);
+t('receita privada não vaza', (await q(BETO, 'select * from receitas_conferidas')).length === 0);
+await q(ANA, `insert into storage.objects(bucket_id,name) values('documentos',$1)`, [ANA + '/n.pdf']);
+t('par não abre arquivos', (await q(BETO, 'select * from storage.objects')).length === 0);
+await erro('não grava na pasta alheia', q(BETO, `insert into storage.objects(bucket_id,name) values('documentos',$1)`, [ANA + '/x.pdf']), /row-level/);
+
+// --- exames
+const ex = async v => (await um(ANA, `insert into exames(titulo,data,pessoa_id,visibilidade) values('Sangue','2026-12-01',$1,$2) returning id`, [pa, v])).id;
+const e1 = await ex('eu'), e2 = await ex('casal');
+for (const e of [e1, e2]) await q(ANA, `insert into exame_resultados(exame_id,nome,valor,unidade,ref_min,ref_max) values($1,'Glicose',92,'mg/dL',70,99)`, [e]);
+t('resultados acumulam', (await q(ANA, `select * from exame_resultados where nome='Glicose'`)).length === 2);
+const rp = await q(BETO, 'select * from exame_resultados');
+t('par vê só resultado do exame compartilhado', rp.length === 1 && rp[0].exame_id === e2, rp);
+await erro('par não inclui resultado', q(BETO, `insert into exame_resultados(exame_id,nome,valor) values($1,'X',1)`, [e2]), /foreign key/);
+await erro('resultado precisa de valor', q(ANA, `insert into exame_resultados(exame_id,nome) values($1,'X')`, [e1]), /check/);
+await q(ANA, 'delete from exames where id=$1', [e1]); t('excluir exame leva os resultados', (await q(ANA, 'select * from exame_resultados')).length === 1);
+
+// --- desfazer vínculo
+await q(BETO, `update casais set status='encerrado' where status='ativo'`);
+t('desfeito, para de ver', (await q(BETO, 'select * from agenda')).length === 0 && (await q(BETO, 'select * from despesas_conferidas')).length === 0);
+const TV = ['pessoas', 'agenda', 'medicamentos', 'medicoes', 'receitas', 'despesas', 'exames'];
+for (const x of TV) t('nada segue compartilhado em ' + x, (await db.query(`select count(*)::int n from ${x} where visibilidade='casal'`)).rows[0].n === 0);
+t('desfazer não muda o dono nem apaga', (await q(ANA, `select 1 from agenda where titulo='Juntos'`)).length === 1);
+// novo par não herda o que foi mostrado ao anterior; convite antigo perde o efeito
+await q(ANA, `update agenda set visibilidade='eu'`);
+const c3 = await um(ANA, `insert into casais(convidado_email) values('caio@teste.com') returning id`); await q(CAIO, `update casais set status='ativo' where id=$1`, [c3.id]);
+for (const x of TV) t('novo par não vê nada antigo em ' + x, (await q(CAIO, `select 1 from ${x} where dono=$1`, [ANA])).length === 0);
+t('convite de Caio caiu ao formar outro vínculo', (await db.query('select status from casais where id=$1', [c2.id])).rows[0].status === 'encerrado');
+await erro('convite antigo não é aceito', q(BETO, `update casais set status='ativo' where id=$1`, [c2.id]), /não permitida/);
+await q(CAIO, `update casais set status='encerrado' where id=$1`, [c3.id]);
+await erro('não reativa sozinho', q(ANA, `update casais set status='ativo' where id=$1`, [c1.id]), /não permitida/);
+console.log(`${ok} passaram, ${ruim} falharam`); process.exit(ruim ? 1 : 0);
