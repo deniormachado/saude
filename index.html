@@ -8,7 +8,7 @@
 <meta name="theme-color" content="#1b1f1e">
 <meta name="referrer" content="no-referrer">
 <!-- só roda código do próprio site e das duas bibliotecas; só conversa com o banco -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' blob: https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/; worker-src blob:; connect-src 'self' https://tebbbndncskkgufuktfi.supabase.co wss://tebbbndncskkgufuktfi.supabase.co https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/; img-src data: blob:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' blob: 'wasm-unsafe-eval' https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/; worker-src blob:; connect-src 'self' data: blob: https://tebbbndncskkgufuktfi.supabase.co wss://tebbbndncskkgufuktfi.supabase.co https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/ https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/ https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1/ https://cdn.jsdelivr.net/npm/@tesseract.js-data/por@1.0.0/; img-src data: blob:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Controle de Saúde</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%2300796b'/><path d='M13 7h6v6h6v6h-6v6h-6v-6H7v-6h6z' fill='white'/></svg>">
 <style>

@@ -2,13 +2,13 @@
 // Carga inicial: lê os documentos de uma pasta do computador, identifica cada um, mostra o que falta e lança só o que o usuário mandar.
 // A leitura é feita no próprio aparelho. Nada é enviado antes de "Lançar".
 const LEITOR = { base: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/', arquivos: [['pdf.min.mjs', 'sha384-+0ti2moQlmLN7WZHE2RHIf5lV8hHxhxEalN0il3YZceG26fUPyOkR0hp9daxk1i7'], ['pdf.worker.min.mjs', 'sha384-ToeVvShCxKc6CEvhHeMt0Q8A06pSPDbAlngO9nokrDmh914gk/pYd0N7D0a4Lz2o']] };
-const CG = { docs: [], fora: [], andando: '', pessoa: '' };
+const CG = { docs: [], fora: [], andando: '', parar: false, filtro: 'todos', de: '', ate: '', pag: 0, abertos: new Set() };
 let leitor = null;
 const abrirLeitor = () => leitor ??= (async () => { // confere a assinatura dos arquivos antes de usar
   const [lib, trab] = await Promise.all(LEITOR.arquivos.map(async ([f, integrity]) => URL.createObjectURL(new Blob([await (await fetch(LEITOR.base + f, { integrity })).arrayBuffer()], { type: 'text/javascript' }))));
   const m = await import(lib); m.GlobalWorkerOptions.workerSrc = trab; return m;
 })().catch(e => { leitor = null; throw e; });
-async function textoPdf(f) { // remonta as linhas pela posição, para o nome do exame ficar junto do valor
+async function textoPdf(f, semTexto) { // remonta as linhas pela posição, para o nome do exame ficar junto do valor
   const lib = await abrirLeitor(), tarefa = lib.getDocument({ data: await f.arrayBuffer(), isEvalSupported: false });
   try {
     const pdf = await tarefa.promise, L = [];
@@ -18,13 +18,54 @@ async function textoPdf(f) { // remonta as linhas pela posição, para o nome do
       items.filter(i => i.str?.trim()).map(i => ({ s: i.str, x: i.transform[4], y: i.transform[5] })).sort((a, b) => b.y - a.y || a.x - b.x).forEach(i => { if (y === null || Math.abs(i.y - y) > 3) { fecha(); y = i.y; } l.push(i); });
       fecha();
     }
-    return L.join('\n');
+    const t = L.join('\n'); return semTexto && t.length < 30 ? await semTexto(pdf) : t;
   } finally { tarefa.destroy(); }
+}
+
+// ---------- ler imagem: PDF digitalizado e foto (tesseract.js, também no próprio aparelho) ----------
+const OCR = { base: 'https://cdn.jsdelivr.net/npm/', arquivos: [['tesseract.js@5.1.1/dist/tesseract.min.js', 'sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F'], ['tesseract.js@5.1.1/dist/worker.min.js', 'sha384-zxn+VqofFzXpH99dUb3fa4ywoSBQJPy6/6oEaJHPlblZXr53a0g1Jl6720vgSzB7'],
+  ['tesseract.js-core@5.1.1/tesseract-core-simd-lstm.wasm.js', 'sha384-YM1G+zaWYy9VSRP2C101LCgzh7n3Hqb6OEm9qDoZYgCADsni3nnECskC3WialQB7'], ['@tesseract.js-data/por@1.0.0/4.0.0_best_int/por.traineddata.gz', 'sha384-fDtjXOEob1dnHcW3hSxsDN2+czn9VHAxEfcnrS40nbiC/TTRxQtjQaQWCD2Uq/oG']] };
+let ocr = null;
+const prazo = (p, s, m) => { let t; return Promise.race([p, new Promise((r, x) => { t = setTimeout(() => x(new Error(m)), s * 1000); })]).finally(() => clearTimeout(t)); }; // nenhum documento pode travar a fila
+const abrirOcr = () => ocr ??= prazo((async () => {
+  const [lib, trab, nucleo, por] = await Promise.all(OCR.arquivos.map(async ([f, integrity]) => { const r = await fetch(OCR.base + f, { integrity }); if (!r.ok) throw new Error('leitura de imagem indisponível'); return r.arrayBuffer(); }));
+  const js = b => URL.createObjectURL(new Blob([b], { type: 'text/javascript' }));
+  if (!window.Tesseract) await new Promise((r, x) => { const s = document.createElement('script'); s.src = js(lib); s.onload = r; s.onerror = x; document.head.append(s); });
+  const fila = Tesseract.createScheduler(), n = navigator.hardwareConcurrency >= 4 ? 2 : 1, w = js(trab), c = js(nucleo) + '#.js', idioma = URL.createObjectURL(new Blob([por])) + '#'; // poucos por vez, para não pesar no computador
+  await Promise.all(Array.from({ length: n }, async () => fila.addWorker(await Tesseract.createWorker('por', 1, { workerPath: w, corePath: c, langPath: idioma, cacheMethod: 'none' })))); return fila;
+})(), 90, 'a leitura de imagem não abriu'); // se falhar, vale para esta leitura toda; fecharOcr() libera para tentar de novo
+const fecharOcr = async () => { const o = ocr; ocr = null; try { await (await o)?.terminate(); } catch (e) { console.warn(e); } };
+const lerImagem = async tela => (await prazo((await abrirOcr()).addJob('recognize', tela), 120, 'demorou demais')).data.text;
+const PAGINAS_OCR = 3; // para na primeira página que já diz o que é e a data
+async function lerDigitalizado(pdf) {
+  let t = '';
+  for (let n = 1; n <= Math.min(pdf.numPages, PAGINAS_OCR); n++) {
+    const pg = await pdf.getPage(n), v = pg.getViewport({ scale: Math.min(1700 / pg.getViewport({ scale: 1 }).width, 4) }), tela = document.createElement('canvas'); tela.width = v.width; tela.height = v.height;
+    await pg.render({ canvasContext: tela.getContext('2d'), viewport: v, intent: 'print' }).promise; // "print" não para quando a aba fica escondida
+    t += await lerImagem(tela) + '\n'; tela.width = 0; const x = extrair(t, ''); if (x.tipo && x.dataDe === 'rotulo') break;
+  }
+  return t;
+}
+async function lerFoto(f) {
+  const b = await createImageBitmap(f), e = Math.min(1, 2400 / Math.max(b.width, b.height)), tela = document.createElement('canvas'); tela.width = b.width * e; tela.height = b.height * e;
+  tela.getContext('2d').drawImage(b, 0, 0, tela.width, tela.height); b.close(); const t = await lerImagem(tela); tela.width = 0; return t;
+}
+const LEITURA = 2; // muda quando a leitura melhora: o que foi lido antes pode ser relido
+async function lerDocumento(f, onde) {
+  let texto = '', leu = '', img = false;
+  try {
+    if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) texto = await prazo(textoPdf(f, pdf => { img = true; return lerDigitalizado(pdf); }), 300, 'demorou demais'); else { img = true; texto = await lerFoto(f); }
+    if (texto.trim().length < 30) { texto = ''; leu = 'Não achei texto neste documento: preencha olhando o documento'; } else if (img) leu = 'Lido pela imagem, que pode ter erro: confira';
+  } catch (e) { console.warn(e); texto = ''; leu = e?.name === 'PasswordException' ? 'PDF com senha: não consegui ler' : 'Não consegui ler este documento: preencha olhando o documento'; }
+  const x = extrair(texto, f.name, onde); if (img) x.c._res = ''; // número de exame lido de imagem pode perder a vírgula: não entra sozinho no histórico
+  return { leu, img: img && !!texto, v: LEITURA, ...x };
 }
 
 // ---------- identificar e extrair ----------
 const IMAGEM = /ultrass|tomografia|ressonancia|radiografia|raio-?x|ecografia|mamografia|ecocardio|densitometria/;
+const NAO_LAUDO = /plano alimentar|cardapio|notebooklm|\bgemini\b|chatgpt|analise (detalhada|interpretativa)|com base nos (exames|resultados)/, NORMA = /\bcartilha\b|\bmanual (de|do|da|salus)\b|\bato n?[º°o.]{0,2} ?\d{2,3}\/20\d{2}-p|\bresolucao n/; // dieta e comentário sobre exames; manual e norma
 function identificar(t) { // t já sem acentos e em minúsculas
+  if (NAO_LAUDO.test(t) || NORMA.test(t)) return null;
   if (/recibo eletronico de servicos? de saude|receita saude/.test(t)) return ['Despesa', 'Receita Saúde'];
   if (/coparticipacao/.test(t)) return ['Despesa', /nota fiscal|nfs-?e/.test(t) ? 'Nota fiscal' : 'Boleto ou extrato', 'Coparticipação'];
   if (/danfe|nota fiscal|\bnf[sc]?-?e\b|cupom fiscal|chave de acesso/.test(t)) return ['Despesa', 'Nota fiscal'];
@@ -37,13 +78,25 @@ function identificar(t) { // t já sem acentos e em minúsculas
 }
 function identificarNome(t) { return identificar(t) || (/\b(nf|nota|cupom)\b/.test(t) ? ['Despesa', 'Nota fiscal'] : /\brecibo\b/.test(t) ? ['Despesa'] : /\breceita\b/.test(t) ? ['Receita'] : /\bexames?\b|hemograma|laboratorio/.test(t) ? ['Exame'] : null); }
 const MESES = ['janeiro', 'fevereiro', 'marco', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
-function acharData(t, rotulo) {
-  const l = [...t.matchAll(/\b(\d{1,2})[\/.-](\d{1,2})[\/.-](20\d{2})\b|\b(\d{1,2})º? de ([a-z]+) de (20\d{2})\b/g)].map(m => {
-    const d = +(m[1] || m[4]), me = m[2] ? +m[2] : MESES.indexOf(m[5]) + 1, a = +(m[3] || m[6]), x = new Date(a, me - 1, d);
-    return { iso: x.getMonth() === me - 1 && x.getDate() === d ? isoLocal(x) : '', antes: t.slice(Math.max(0, m.index - 40), m.index) };
-  }).filter(x => x.iso && x.iso <= hoje() && !/(nasc|valid|venc|impress)\S*[^\d]{0,15}$/.test(x.antes));
-  return (l.find(x => rotulo.test(x.antes)) || l[0])?.iso || '';
+const ROT_EXAME = [/colet/, /realiza|atendimento|data do exame|entrada|cadastr|recep|requisi|pedido/, /emiss|emitid|liberad|data/];
+function acharDataDe(t, rotulos) { // [data, de onde veio]: "rotulo" quando está ao lado de "coleta", "emissão" etc.; "texto" quando é só a primeira data
+  let fim = 0; const nasc = new Set(D.pessoas.map(p => p.nascimento).filter(Boolean));
+  const l = [...t.matchAll(/\b(\d{1,2}) ?([\/.-]) ?(\d{1,2}) ?[\/.-] ?((?:19|20)\d{2}|\d{2})\b|\b(\d{1,2})º? de ([a-z]+) de ((?:19|20)\d{2})\b/g)].map(m => {
+    const d = +(m[1] || m[5]), me = m[3] ? +m[3] : MESES.indexOf(m[6]) + 1, aa = m[4] || m[7], curto = aa.length === 2, a = curto ? 2000 + +aa : +aa, x = new Date(a, me - 1, d), antes = t.slice(Math.max(fim, m.index - 40), m.index); fim = m.index + m[0].length;
+    return { iso: x.getMonth() === me - 1 && x.getDate() === d ? isoLocal(x) : '', antes, so: curto || a < 2000, ruim: curto && m[2] !== '/' };
+  }).filter(x => x.iso && !x.ruim && x.iso <= hoje() && !nasc.has(x.iso) && !/nasc/.test(x.antes) && !/(valid|venc|impress|anterior)\S*[^\d]{0,15}$/.test(x.antes));
+  for (const r of rotulos) { const x = l.find(x => r.test(x.antes)); if (x) return [x.iso, 'rotulo']; }
+  const x = l.find(x => !x.so); return x ? [x.iso, 'texto'] : ['', '']; // ano com dois números ou antigo só vale com o rótulo ao lado
 }
+const acharData = (t, rotulo) => acharDataDe(t, [rotulo])[0];
+function dataDoNome(s) {
+  const m = /(?<!\d)((?:19|20)\d{2})[-_. ]?(\d{2})[-_. ]?(\d{2})(?!\d)/.exec(s), n = /(?<!\d)(\d{2})[-_. ]?(\d{2})[-_. ]?((?:19|20)\d{2})(?!\d)/.exec(s);
+  for (const [a, me, d] of [m && [m[1], m[2], m[3]], n && [n[3], n[2], n[1]]].filter(Boolean)) { const x = new Date(+a, me - 1, +d); if (x.getMonth() === me - 1 && x.getDate() === +d && isoLocal(x) <= hoje()) return isoLocal(x); }
+  return '';
+}
+const SO_SANGUE = /hemograma|leucograma|eritrograma|hematocrito|coagulograma|colesterol|triglicer|\btsh\b|\bt4\b|ferritina|hemoglobina glicada|glicohemoglobina|\btg[op]\b|transaminase|gama[- ]?g|\bpsa\b|vitamina (d|b)|insulina|glicemia|hemossedimentacao|tipagem sanguinea|beta ?-?hcg|proteina c reativa|testosterona|estradiol|prolactina|cortisol|\bshbg\b|\b(fsh|lh)\b/, TALVEZ_SANGUE = /glicose|creatinina|ureia|acido urico|\b(sodio|potassio|calcio|magnesio|ferro)\b|bilirrubina|albumina|sorologia|\banti-?\w+|plaquetas|hemacias/;
+const ehSangue = t => /(material|amostra)[^\n]{0,20}\b(sangue(?! oculto)|soro|plasma)\b/.test(t) || SO_SANGUE.test(t) || TALVEZ_SANGUE.test(t) && !/(material|exame|amostra|tipo|qualitativo|rotina)[^\n]{0,12}urina|urina (de )?24|\beas\b|fezes|escarro|sangue oculto/.test(t);
+const deLaboratorio = t => (t.match(/valor(es)? de referencia|\bmetodo\b|material:|liberad|\bcrbm\b|\bcrf\b/g) || []).length > 2; // jeito de laudo de laboratório
 function acharValor(t) {
   for (const r of ['valor total', 'total a pagar', 'valor a pagar', 'valor liquido', 'valor pago', 'valor recebido', 'valor dos? servicos?', 'total', 'valor']) {
     const m = [...t.matchAll(new RegExp(`\\b${r}\\b([^\\d]{0,30})(\\d{1,3}(?:\\.\\d{3})+,\\d{2}|\\d+,\\d{2})(?!\\d)`, 'g'))].filter(x => !/tribut|impost|desconto|aprox|deduc|iss|base/.test(x[1])); if (m.length) return m.at(-1)[2];
@@ -70,8 +123,16 @@ function acharPessoa(t) { // só quando o documento cita uma única pessoa cadas
   const l = D.pessoas.filter(meu).filter(p => { const n = norm(p.nome).replace(/\(.*?(\)|$)|[^a-z ]/g, ' ').trim().split(/ +/); return n[0] && new RegExp(n.length > 1 ? `\\b${n[0]}\\b[a-z ]{0,40}\\b${n.at(-1)}\\b` : `\\b${n[0]}\\b`).test(t); });
   return l.length === 1 ? l[0].id : '';
 }
-function extrair(texto, nome) {
-  const t = norm(texto), linhas = texto.split('\n'), titulo = nome.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim(), id = (t && identificar(t)) || identificarNome(norm(titulo)) || [];
+// o mesmo laudo baixado de novo muda por dentro (hora da impressão), mas tem os mesmos números com vírgula; vazio quando há poucos para comparar
+const marcaDe = t => { const n = [...new Set(t.match(/\d+,\d+/g) || [])].sort(); return n.length > 5 ? n.join(' ') : ''; };
+function acharCopias(l) { // só marca quem tem o mesmo tipo, a mesma data e os mesmos números; a pessoa pode voltar atrás trocando o tipo
+  const v = new Map(); let n = 0; for (const d of l) { if (d.tipo !== 'Exame' || !d.marca || d.img) continue; const k = `${d.c.data}|${d.marca}`, p = v.get(k); if (!p) v.set(k, d); else if (!d.copia) { d.copia = p.onde; d.tipo = 'Não lançar'; n++; } } return n;
+}
+const tituloSangue = (s, sim) => { const x = s.replace(/^Exame de sangue \((.*)\)$/, '$1'); return sim && !/sangue|hemograma/i.test(x) ? `Exame de sangue (${x})` : x; };
+function extrair(texto, nome, onde = nome) {
+  const t = norm(texto), linhas = texto.split('\n'), titulo = nome.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim(), limpo = s => norm(s).replace(/[\/\\_.-]+/g, ' '), res = acharResultados(texto), nExames = res ? res.split('\n').length : 0;
+  const outro = NAO_LAUDO.test(t) || NORMA.test(t), id = outro ? [] : (t && identificar(t)) || (nExames > 1 && ehSangue(t) ? ['Exame'] : null) || identificarNome(limpo(titulo)) || identificarNome(limpo(onde)) || [], sangue = id[0] === 'Exame' && (t ? ehSangue(t) && (deLaboratorio(t) || !IMAGEM.test(t)) : /sangue|hemograma/.test(limpo(onde)));
+  let [data, dataDe] = acharDataDe(t, id[0] === 'Exame' ? ROT_EXAME : [/emiss|emitid|data/]); if (!data && (data = dataDoNome(titulo))) dataDe = 'nome';
   const reg = /\b(CRM|CRO|CRP|CREFITO|CRN)\b[\s\-\/:]*([A-Z]{2}\b)?[\s\-\/:nNº°.]*(\d[\d.]{2,8})(?:[\s\-\/]*([A-Z]{2})\b)?/.exec(texto);
   const prof = /\bDr(?:a|\(a\))?\.?\s+(\p{Lu}[\p{L}'.]+(?: +(?:d[aeo]s?|(?!CR[MOPN]\b|CREFITO|CPF)\p{Lu}[\p{L}'.]+)){1,5})/u.exec(texto);
   const firma = /raz[aã]o social[: ]+([^\n]{3,80})/i.exec(texto)?.[1] || linhas.find(l => /\b(LTDA|EIRELI|EPP|S\.?\/?A\.?)(?=[\s.,\-]|$)/.test(l)) || '';
@@ -79,11 +140,11 @@ function extrair(texto, nome) {
   const cat = id[2] || (/vacina|imuniza/.test(t) ? 'Vacina' : /psicoterap|psicolog/.test(t) ? 'Psicoterapia' : /farmacia|drogaria|medicamento/.test(t) ? 'Medicamento' : /laboratorio|analises clinicas|exames? laborator/.test(t) ? 'Exame laboratorial' : /consulta/.test(t) ? 'Consulta médica' : /hospital/.test(t) ? 'Serviço hospitalar' : '');
   const pedido = linhas.findIndex(l => /solicito|requisi|solicita[cç][aã]o|pedido de exame/i.test(l));
   const itens = id[0] === 'Requisição' ? linhas.slice(pedido + 1, pedido + 9).filter(l => l && !/\bCR[MO]\b|\bDra?\b/.test(l)) : linhas.filter(l => /\b\d+([.,]\d+)?\s?(mg|mcg|g|ml|ui)\b|comprimido|c[aá]psula|gotas/i.test(l));
-  return { tipo: id[0] || '', c: {
-    pessoa_id: acharPessoa(t), data: acharData(t, id[0] === 'Exame' ? /colet|realiza|atendimento|data do exame/ : /emiss|emitid|data/), descricao: titulo, titulo,
+  return { tipo: id[0] || '', sangue, dataDe, marca: marcaDe(texto), c: {
+    pessoa_id: acharPessoa(t), data, descricao: titulo, titulo: tituloSangue(titulo, sangue),
     comprovante_tipo: id[1] || '', categoria: cat, comprovante_numero: num.replace(/\.$/, ''), fornecedor: (firma.replace(/CNPJ.*$/i, '') || (id[1] === 'Receita Saúde' && prof?.[1]) || '').trim().slice(0, 80), valor: acharValor(t),
     profissional: prof ? prof[1].trim() : '', registro: reg ? `${reg[1]}${reg[2] || reg[4] ? '-' + (reg[2] || reg[4]) : ''} ${reg[3]}` : '', itens: itens.join('\n').slice(0, 600), uso_continuo: /uso continuo|tempo indeterminado/.test(t),
-    tipo_exame: IMAGEM.test(t || norm(titulo)) ? 'Imagem' : 'Laboratorial', laboratorio: (linhas.find(l => /laborat[oó]rio|cl[ií]nica|diagn[oó]stic/i.test(l) && l.length < 80) || '').trim(), _res: id[0] === 'Exame' ? acharResultados(texto) : '' },
+    tipo_exame: !sangue && IMAGEM.test(t || norm(titulo)) ? 'Imagem' : 'Laboratorial', laboratorio: (linhas.find(l => /laborat[oó]rio|cl[ií]nica|diagn[oó]stic/i.test(l) && l.length < 80) || '').trim(), _res: id[0] === 'Exame' ? res : '' },
     cpf: /\b\d{3}\.?\d{3}\.?\d{3}-\d{2}\b/.test(texto) };
 }
 
@@ -100,7 +161,7 @@ async function gravarLista() {
   clearTimeout(esperaLista); esperaLista = 0; if (!listaPronta) return;
   try { await local('readwrite', s => s.put({ docs: CG.docs.map(({ f, ...d }) => d), fora: CG.fora }, chave('lista'))); } catch (e) { avisaLocal(e); }
 }
-const guardarLista = () => { if (!esperaLista) esperaLista = setTimeout(gravarLista, 250); };
+const guardarLista = () => { if (!esperaLista) esperaLista = setTimeout(gravarLista, CG.andando ? 3000 : 250); };
 const guardarArquivo = d => listaPronta && local('readwrite', s => s.put(d.f, chave('arq|' + d.h)));
 async function limparArquivos() { // tira os arquivos que já saíram da lista
   if (!listaPronta) return; const usados = new Set(CG.docs.map(d => chave('arq|' + d.h)));
@@ -108,8 +169,8 @@ async function limparArquivos() { // tira os arquivos que já saíram da lista
 }
 async function recuperarLista() {
   try {
-    const g = await local('readonly', s => s.get(chave('lista'))), docs = [];
-    for (const d of g?.docs || []) { const f = jaNoSite(d.h) ? null : await local('readonly', s => s.get(chave('arq|' + d.h))); if (f) docs.push({ ...d, f }); }
+    const faixa = IDBKeyRange.bound(chave('arq|'), chave('arq|\uffff')), [g, ks, fs] = await Promise.all([local('readonly', s => s.get(chave('lista'))), local('readonly', s => s.getAllKeys(faixa)), local('readonly', s => s.getAll(faixa))]), arq = new Map(ks.map((k, i) => [k, fs[i]])), docs = [];
+    for (const d of g?.docs || []) { const f = jaNoSite(d.h) ? null : arq.get(chave('arq|' + d.h)); if (f) docs.push({ ...d, f }); }
     CG.docs = docs; CG.fora = g?.fora || []; listaPronta = true; await limparArquivos();
   } catch (e) { console.warn(e); } // navegador sem armazenamento: a carga funciona, só não fica guardada
 }
@@ -122,23 +183,37 @@ const TIPOS_ARQ = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg
 const jaNoSite = h => [...D.receitas, ...D.despesas, ...D.exames].some(r => [r.arquivo, r.comprovante_arquivo].some(a => a?.includes(h)));
 const andar = t => { CG.andando = t; const s = $('#cargaAnda'); if (t && s) s.textContent = t; else if (aba === 'carga') desenhar(); }; // enquanto anda, a tela mostra só o progresso
 const caminho = f => f.caminho || f.webkitRelativePath || f.name;
+const VARIOS = 3;
+async function emFila(l, rotulo, faz) { // alguns por vez, com o tempo que falta; "Parar" termina os que já começaram
+  let i = 0, feitos = 0; const ini = Date.now(); CG.parar = false; let luz; try { luz = await navigator.wakeLock?.request('screen'); } catch { }
+  const diz = () => { const s = (Date.now() - ini) / 1000, r = feitos > 9 ? s / feitos * (l.length - feitos) : 0, n = CG.docs.filter(d => d.sangue).length; andar(`${rotulo} ${feitos} de ${l.length}${n ? ` · ${plural(n, 'exame de sangue', 'exames de sangue')}` : ''}${r > 90 ? ` · faltam cerca de ${Math.round(r / 60)} min` : r ? ' · falta pouco' : ''}`); };
+  diz(); await Promise.all(Array.from({ length: VARIOS }, async () => { while (i < l.length && !CG.parar) { await faz(l[i++]); feitos++; diz(); } })); luz?.release().catch(() => {}); return l.length - feitos;
+}
 async function lerPasta(lista) { // soma ao que já está na lista: dá para escolher várias pastas, uma depois da outra
-  if (CG.andando) return; navigator.storage?.persist?.().catch(() => {}); let cheio = false; const antes = CG.docs.length, vistos = new Set(CG.docs.map(d => d.h)), l = [...lista].sort((a, b) => caminho(a).localeCompare(caminho(b))); let i = 0;
-  for (const f of l) {
-    andar(`Lendo ${++i} de ${l.length}`);
+  if (CG.andando) return; navigator.storage?.persist?.().catch(() => {}); let cheio = false; const antes = CG.docs.length, vistos = new Map(CG.docs.map(d => [d.h, d.onde])), l = [...lista].sort((a, b) => caminho(a).localeCompare(caminho(b)));
+  const faltam = await emFila(l, 'Lendo', async f => {
     const mime = TIPOS_ARQ[f.name.split('.').pop().toLowerCase()], onde = caminho(f);
-    if (/^(\.|~\$|desktop\.ini|thumbs\.db)/i.test(f.name)) continue;
-    if (!mime || !f.size) { CG.fora.push([onde, 'tipo de arquivo não aceito']); continue; } if (f.size > 26214400) { CG.fora.push([onde, 'arquivo grande demais']); continue; }
+    if (/^(\.|~\$|desktop\.ini|thumbs\.db)/i.test(f.name)) return;
+    if (!mime || !f.size) return void CG.fora.push([onde, 'tipo de arquivo não aceito']); if (f.size > 26214400) return void CG.fora.push([onde, 'arquivo grande demais']);
     try {
       const h = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await f.arrayBuffer()))].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 40);
-      if (vistos.has(h)) { CG.fora.push([onde, 'repetido: já está na lista']); continue; } vistos.add(h); if (jaNoSite(h)) { CG.fora.push([onde, 'já lançado']); continue; }
-      let texto = '', leu = ''; if (mime === 'application/pdf') try { texto = await textoPdf(f); if (texto.length < 30) leu = 'PDF digitalizado, sem texto para ler: preencha olhando o documento'; } catch (e) { console.warn(e); leu = e?.name === 'PasswordException' ? 'PDF com senha: não consegui ler' : 'Não consegui ler este PDF'; } else leu = 'Foto: preencha olhando o documento';
-      CG.docs.push({ f: new File([f], f.name, { type: mime }), onde, h, leu, ...extrair(texto, f.name) }); guardarLista();
-      if (!cheio) try { await guardarArquivo(CG.docs.at(-1)); } catch (e) { cheio = true; avisaLocal(e); }
+      if (vistos.has(h)) { if (vistos.get(h) !== onde) CG.fora.push([onde, 'repetido: já está na lista']); return; } vistos.set(h, onde); if (jaNoSite(h)) return void CG.fora.push([onde, 'já lançado']); // a mesma pasta de novo continua de onde parou
+      const arq = new File([f], f.name, { type: mime }), d = { f: arq, onde, h, ...await lerDocumento(arq, onde) }; CG.docs.push(d); guardarLista();
+      if (!cheio) try { await guardarArquivo(d); } catch (e) { cheio = true; avisaLocal(e); }
     } catch (e) { console.warn(e); CG.fora.push([onde, 'não consegui abrir']); }
-  }
-  CG.fora = [...new Map(CG.fora.map(x => [x.join('|'), x])).values()]; await gravarLista();
-  const n = CG.docs.length - antes; andar(''); toast(antes ? `${plural(n, 'documento novo', 'documentos novos')} na lista. Total: ${CG.docs.length}.` : `${plural(n, 'documento para conferir', 'documentos para conferir')}.`); if (cheio) avisaLocal('sem espaço');
+  });
+  await terminarLeitura(); const n = CG.docs.length - antes;
+  toast(faltam ? `Parei com ${faltam} por ler. Para continuar, adicione a mesma pasta: o que já foi lido não é lido de novo.` : antes ? `${plural(n, 'documento novo', 'documentos novos')} na lista. Total: ${CG.docs.length}.` : `${plural(n, 'documento para conferir', 'documentos para conferir')}.`); if (cheio) avisaLocal('sem espaço');
+}
+async function terminarLeitura() {
+  CG.fora = [...new Map(CG.fora.map(x => [x.join('|'), x])).values()]; CG.docs.sort((a, b) => a.onde.localeCompare(b.onde)); acharCopias([...CG.docs].sort((a, b) => a.onde.length - b.onde.length)); CG.pag = 0; await fecharOcr(); await gravarLista(); andar('');
+}
+const antigos = () => CG.docs.filter(d => d.v !== LEITURA);
+async function reler() { // lista feita antes da leitura de imagens: completa o que falta, sem mudar o que já está preenchido
+  if (CG.andando) return; const faltam = await emFila(antigos(), 'Lendo de novo', async d => {
+    const x = await lerDocumento(d.f, d.onde), igual = !d.tipo || d.tipo === x.tipo; d.leu = x.leu; d.img = x.img; d.v = x.v; if (!igual) return guardarLista(); d.tipo = x.tipo; d.sangue = x.sangue; d.marca = x.marca; d.cpf = x.cpf; if (!d.c.data) d.dataDe = x.dataDe;
+    for (const k in x.c) if (!d.c[k] || k === 'titulo' && x.sangue) d.c[k] = k === 'titulo' ? tituloSangue(d.c.titulo || x.c.titulo, x.sangue) : x.c[k]; guardarLista();
+  }); await terminarLeitura(); toast(faltam ? `Parei com ${faltam} por ler.` : 'Lista lida de novo.');
 }
 async function abrirPastas(entradas) { // pastas arrastadas, com todas as subpastas
   const l = [], abre = async e => {
@@ -161,33 +236,44 @@ CAMPOS_CARGA.Laudo = CAMPOS_CARGA['Requisição'] = CAMPOS_CARGA.Receita;
 function conferir(d) { // [impede lançar, só avisa]
   const c = d.c, T = [], A = [], s = (v, m, l = A) => { if (!String(v ?? '').trim()) l.push(m); }; if (!d.tipo) return [['Diga o que é este documento'], A]; if (d.tipo === 'Não lançar') return [T, A];
   s(c.pessoa_id, 'Falta para quem é', d.tipo === 'Exame' ? T : A);
+  if (c.data && (d.dataDe === 'texto' || d.dataDe === 'nome')) A.push(d.dataDe === 'nome' ? 'Data tirada do nome do arquivo: confira' : 'Data achada sem dizer do que é: confira'); if (d.img && c.valor && d.tipo === 'Despesa') A.push('Valor lido da imagem: confira');
   if (d.tipo === 'Despesa') { s(c.categoria, 'Escolha o tipo de despesa', T); s(c.descricao, 'Falta a descrição', T); const v = lerNum(c.valor); if (Number.isNaN(v) || v <= 0 && v !== null) T.push('Valor inválido'); s(c.comprovante_tipo, 'Falta dizer qual é o documento'); s(c.data, 'Falta a data'); s(c.valor, 'Falta o valor'); s(c.fornecedor, 'Falta quem emitiu'); if (c.comprovante_tipo !== 'Boleto ou extrato') { s(c.comprovante_numero, 'Falta o número'); if (!d.leu && !d.cpf) A.push('Não achei CPF no documento: o Salus exige'); }
     if (c.data && hoje() > `${+c.data.slice(0, 4) + 1}-01-31`) A.push('Prazo do Salus já encerrado para esta data'); if (c.comprovante_numero && D.despesas.some(x => meu(x) && x.comprovante_numero === c.comprovante_numero && Number(x.valor) === v)) A.push('Parece já lançada: há despesa com o mesmo número e valor'); }
   else if (d.tipo === 'Exame') { s(c.titulo, 'Falta o nome', T); s(c.data, 'Falta a data', T); try { if (!lerResultados(c._res).length) A.push('Sem resultados: não entra no histórico'); } catch (e) { T.push(e.message); } }
   else { s(c.data, 'Falta a data de emissão'); s(c.profissional, 'Falta o profissional'); s(c.registro, 'Falta o CRM ou CRO'); s(c.itens, 'Falta o que foi prescrito'); }
   return [T, A];
 }
-const prontos = () => CG.docs.filter(d => d.tipo && d.tipo !== 'Não lançar' && !conferir(d)[0].length);
+const FILTROS = [['todos', 'Todos', () => true], ['sangue', 'Exames de sangue', d => d.tipo === 'Exame' && d.sangue], ['exames', 'Outros exames', d => d.tipo === 'Exame' && !d.sangue], ['receitas', 'Receitas e laudos', d => ['Receita', 'Requisição', 'Laudo'].includes(d.tipo)], ['notas', 'Notas e recibos', d => d.tipo === 'Despesa'],
+  ['semdata', 'Sem data', d => !!CAMPOS_CARGA[d.tipo] && !d.c.data], ['datadup', 'Data a confirmar', d => !!CAMPOS_CARGA[d.tipo] && !!d.c.data && ['texto', 'nome'].includes(d.dataDe)], ['nao', 'Não identificados', d => !d.tipo], ['copias', 'Cópias', d => !!d.copia]];
+const naFaixa = d => !CG.de && !CG.ate || !!d.c.data && (!CG.de || d.c.data >= CG.de) && (!CG.ate || d.c.data <= CG.ate); // com faixa escolhida, documento sem data fica de fora
+const filtrados = () => { const f = FILTROS.find(x => x[0] === CG.filtro) || FILTROS[0]; return CG.docs.filter(d => f[2](d) && naFaixa(d)); };
+const tamanho = l => { const m = l.reduce((s, d) => s + d.f.size, 0) / 1048576; return m < 1000 ? `${Math.max(1, Math.round(m))} MB` : `${fmtN(Math.round(m / 102.4) / 10)} GB`; };
+const prontos = () => filtrados().filter(d => d.tipo && d.tipo !== 'Não lançar' && !conferir(d)[0].length);
 const faltasHtml = d => { const [t, a] = conferir(d); return (t.length ? `<ul class="pend">${t.map(x => `<li><b>${esc(x)}</b> (obrigatório para lançar)</li>`).join('')}</ul>` : '') + (a.length ? `<ul class="pend">${a.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '') + (!t.length && !a.length && d.tipo !== 'Não lançar' ? '<span class="tag ok">Dados completos</span>' : ''); };
-const resumoCarga = () => { const n = prontos().length, f = CG.docs.filter(d => d.tipo !== 'Não lançar' && conferir(d).flat().length).length; return `<b>${plural(CG.docs.length, 'documento', 'documentos')}</b> · ${n} ${n === 1 ? 'pode' : 'podem'} ser ${n === 1 ? 'lançado' : 'lançados'} · ${f} com algo faltando`; };
+const resumoCarga = () => { const l = filtrados(), n = prontos(), f = l.filter(d => d.tipo !== 'Não lançar' && conferir(d).flat().length).length; return `<b>${plural(l.length, 'documento', 'documentos')}</b>${CG.filtro === 'todos' ? '' : ` de ${CG.docs.length}`} · ${n.length} ${n.length === 1 ? 'pode ser lançado' : 'podem ser lançados'}${n.length ? ` (${tamanho(n)})` : ''} · ${f} com algo a completar ou conferir`; };
+const POR_PAG = 25, OPC_TIPO = [['', 'O que é?'], ['Sangue', 'Exame de sangue'], ['Exame', 'Outro exame'], ['Despesa', 'Nota ou recibo'], 'Receita', 'Requisição', 'Laudo', 'Não lançar'];
 function cartao(d, i) {
   const campo = ([k, r, t]) => { const id = `cg${i}_${k}`, a = `id="${id}" data-i="${i}" data-k="${k}"`, v = d.c[k];
     if (t === 'check') return `<div class="f check full"><input type="checkbox" ${a}${v ? ' checked' : ''}><label for="${id}">${r}</label></div>`;
     return `<div class="f${t === 'area' ? ' full' : ''}"><label for="${id}">${r}</label>${Array.isArray(t) ? `<select ${a}>${optar([['', '— escolha —'], ...t], v)}</select>` : t === 'area' ? `<textarea ${a}>${esc(v)}</textarea>` : `<input ${a} ${t === 'date' ? 'type="date"' : k === 'valor' ? 'inputmode="decimal"' : ''} value="${esc(v)}">`}</div>`; };
-  return `<div class="painel"><div class="linha"><b style="overflow-wrap:anywhere;flex:1 1 200px">${esc(d.onde)}</b><button class="btn small" data-olhar="${i}">Ver documento</button><select data-i="${i}" data-tipo aria-label="O que é este documento">${optar([['', 'O que é?'], ['Despesa', 'Nota ou recibo'], 'Receita', 'Requisição', 'Laudo', ['Exame', 'Resultado de exame'], 'Não lançar'], d.tipo)}</select></div>
-    ${d.leu ? `<p class="dica">${esc(d.leu)}.</p>` : ''}${CAMPOS_CARGA[d.tipo] ? `<div class="grid"><div class="f"><label for="cg${i}_p">Para quem</label><select id="cg${i}_p" data-i="${i}" data-k="pessoa_id">${optar([['', '— escolha —'], ...D.pessoas.filter(meu).map(p => [p.id, p.nome])], d.c.pessoa_id)}</select></div>${CAMPOS_CARGA[d.tipo].map(campo).join('')}</div>` : ''}<div data-faltas="${i}" style="margin-top:8px">${faltasHtml(d)}</div></div>`;
+  const curto = CG.docs.length > POR_PAG && !CG.abertos.has(d.h); // lista grande: uma linha com tipo e data, e o resto em "Detalhes"
+  return `<div class="painel"><div class="linha"><b style="overflow-wrap:anywhere;flex:1 1 200px">${esc(d.onde)}</b><button class="btn small" data-olhar="${i}">Ver documento</button><select data-i="${i}" data-tipo aria-label="O que é este documento">${optar(OPC_TIPO, d.tipo === 'Exame' && d.sangue ? 'Sangue' : d.tipo)}</select>${curto && CAMPOS_CARGA[d.tipo] ? `<input type="date" data-i="${i}" data-k="data" aria-label="Data" style="width:auto" value="${esc(d.c.data)}">` : ''}${curto ? `<button class="btn small" data-detalhes="${esc(d.h)}">Detalhes</button>` : ''}</div>
+    ${d.copia ? `<p class="dica">Parece cópia de <b>${esc(d.copia)}</b>: não será lançado. Se não for, escolha o tipo.</p>` : ''}${d.leu ? `<p class="dica">${esc(d.leu)}.</p>` : ''}${!curto && CAMPOS_CARGA[d.tipo] ? `<div class="grid"><div class="f"><label for="cg${i}_p">Para quem</label><select id="cg${i}_p" data-i="${i}" data-k="pessoa_id">${optar([['', '— escolha —'], ...D.pessoas.filter(meu).map(p => [p.id, p.nome])], d.c.pessoa_id)}</select></div>${CAMPOS_CARGA[d.tipo].map(campo).join('')}</div>` : ''}<div data-faltas="${i}" style="margin-top:8px">${faltasHtml(d)}</div></div>`;
 }
 TELAS.carga = () => {
   const toque = matchMedia('(pointer:coarse)').matches, topo = `<div class="linha"><h2>Carga inicial</h2></div>`;
-  if (CG.andando) return topo + `<div class="painel">${vazio(`<span id="cargaAnda" role="status">${CG.andando}</span>`)}</div>`;
-  const fora = CG.fora.length ? `<details class="painel"><summary>Ficaram de fora (${CG.fora.length})</summary>${CG.fora.map(([o, m]) => `<div class="item"><div class="c">${esc(o)}<small>${esc(m)}</small></div></div>`).join('')}</details>` : '';
+  if (CG.andando) return topo + `<div class="painel">${vazio(`<span id="cargaAnda">${CG.andando}</span>`)}<p class="dica">Pode usar outras abas e programas, mas deixe esta página aberta. Documento digitalizado demora alguns segundos cada.</p><div class="linha" style="margin:0;justify-content:center"><button class="btn" data-parar>Parar</button></div></div>`;
+  const fora = CG.fora.length ? `<details class="painel"><summary>Ficaram de fora (${CG.fora.length})</summary>${CG.fora.slice(0, 300).map(([o, m]) => `<div class="item"><div class="c">${esc(o)}<small>${esc(m)}</small></div></div>`).join('')}</details>` : '';
   const campo = `<input type="file" id="pasta" class="hidden" multiple ${toque ? 'accept="application/pdf,image/*"' : 'webkitdirectory'}>`;
   const escolha = `<div class="painel"><p style="margin-top:0">Escolha ${toque ? 'os arquivos' : 'uma pasta do computador'} com receitas, notas e exames (PDF ou foto).${toque ? '' : ' As subpastas entram junto. Para várias pastas, arraste todas para cá de uma vez ou adicione uma depois da outra.'} O site identifica cada documento, preenche o que conseguir ler e mostra o que falta.</p><p class="dica">A leitura é feita no seu aparelho. Nada é enviado até você clicar em Lançar.${toque ? '' : ' O navegador pode falar em "fazer upload" da pasta: é só a permissão para ler.'}</p>
     ${campo}<button class="btn primary" data-pasta>${toque ? 'Escolher arquivos' : 'Escolher pasta'}</button></div>`;
   if (!CG.docs.length) return topo + escolha + fora;
-  const vagos = CG.docs.some(d => CAMPOS_CARGA[d.tipo] && !d.c.pessoa_id);
-  return topo + `<div class="painel"><div class="linha" style="margin:0"><span id="cargaResumo">${resumoCarga()}</span><span class="sp"></span>${campo}<button class="btn" data-pasta-nova>Limpar lista</button><button class="btn" data-pasta>${toque ? 'Adicionar arquivos' : 'Adicionar pasta'}</button><button class="btn primary" data-lancar${prontos().length ? '' : ' disabled'}>Lançar ${prontos().length}</button></div>
-    <p class="dica">Confira cada um com o documento aberto: a leitura automática pode errar. O que ainda faltar vira pendência no site.</p><p class="dica">${listaPronta ? 'Pode fechar e continuar depois: a lista fica guardada neste navegador, neste aparelho, até você lançar, limpar ou sair.' : 'Este navegador não permite guardar a lista: lance antes de fechar a página.'}${toque ? '' : ' Também dá para arrastar mais pastas para cá.'}</p>${vagos ? `<div class="linha" style="margin:0"><label for="cgTodos">Sem pessoa identificada são de</label><select id="cgTodos">${optar([['', '— escolha —'], ...D.pessoas.filter(meu).map(p => [p.id, p.nome])], '')}</select></div>` : ''}</div>` + CG.docs.map(cartao).join('') + fora;
+  const todos = filtrados(), pags = Math.max(1, Math.ceil(todos.length / POR_PAG)); CG.pag = Math.min(CG.pag, pags - 1); const velhos = antigos().length, indice = new Map(CG.docs.map((d, i) => [d, i]));
+  const paginas = pags > 1 ? `<div class="linha"><button class="btn small" data-pag="-1"${CG.pag ? '' : ' disabled'}>Anteriores</button><span>Página ${CG.pag + 1} de ${pags}</span><button class="btn small" data-pag="1"${CG.pag < pags - 1 ? '' : ' disabled'}>Próximos</button></div>` : '';
+  const vagos = todos.some(d => CAMPOS_CARGA[d.tipo] && !d.c.pessoa_id);
+  return topo + (velhos ? `<div class="aviso">${plural(velhos, 'documento foi lido', 'documentos foram lidos')} antes de o site saber ler digitalizados e separar exames de sangue. <button class="btn small" data-reler>Ler de novo</button></div>` : '') + chips(FILTROS.map(([k, r, f]) => [k, `${r} (${CG.docs.filter(d => f(d) && naFaixa(d)).length})`]).filter(([k, r]) => k === 'todos' || k === CG.filtro || !r.endsWith(' (0)')), CG.filtro, 'filtrar') + `<div class="linha"><label for="cgDe">De</label><input type="date" id="cgDe" data-faixa="de" style="width:auto" value="${esc(CG.de)}"><label for="cgAte">até</label><input type="date" id="cgAte" data-faixa="ate" style="width:auto" value="${esc(CG.ate)}">${CG.de || CG.ate ? '<button class="btn small" data-sem-faixa>Todas as datas</button>' : ''}</div>` + (CG.de && CG.ate && CG.de > CG.ate ? '<div class="aviso">A data inicial é depois da final.</div>' : '') + `<div class="painel"><div class="linha" style="margin:0"><span id="cargaResumo">${resumoCarga()}</span><span class="sp"></span>${campo}<button class="btn" data-pasta-nova>Limpar lista</button><button class="btn" data-pasta>${toque ? 'Adicionar arquivos' : 'Adicionar pasta'}</button><button class="btn primary" data-lancar${prontos().length ? '' : ' disabled'}>Lançar ${prontos().length}</button></div>
+    ${prontos().reduce((s, d) => s + d.f.size, 0) > 838860800 ? '<p class="dica"><b>Atenção:</b> o plano gratuito do Supabase guarda 1 GB de arquivos. Lance por partes, usando os filtros.</p>' : ''}
+    <p class="dica">Confira cada um com o documento aberto: a leitura automática pode errar. O que ainda faltar vira pendência no site.</p><p class="dica">${listaPronta ? 'Pode fechar e continuar depois: a lista fica guardada neste navegador, neste aparelho, até você lançar, limpar ou sair.' : 'Este navegador não permite guardar a lista: lance antes de fechar a página.'}${toque ? '' : ' Também dá para arrastar mais pastas para cá.'}</p>${vagos ? `<div class="linha" style="margin:0"><label for="cgTodos">Sem pessoa identificada são de</label><select id="cgTodos">${optar([['', '— escolha —'], ...D.pessoas.filter(meu).map(p => [p.id, p.nome])], '')}</select></div>` : ''}</div>` + paginas + (todos.slice(CG.pag * POR_PAG, (CG.pag + 1) * POR_PAG).map(d => cartao(d, indice.get(d))).join('') || vazio('Nenhum documento neste filtro.')) + paginas + fora;
 };
 
 // ---------- lançar ----------
@@ -203,25 +289,32 @@ async function lancarDoc(d) {
   } catch (e) { await st.remove([p]); throw e; }
 }
 async function lancarTudo() {
-  const l = prontos(); if (CG.andando || !await confirmar(`Lançar ${plural(l.length, 'documento', 'documentos')}?`, 'Os arquivos serão guardados no site, visíveis só para você. O que faltar aparece como pendência.', 'Lançar')) return;
-  let feitos = 0; const falhas = [], prontas = new Set();
-  for (const d of l) { andar(`Lançando ${feitos + falhas.length + 1} de ${l.length}`); try { if (!jaNoSite(d.h)) await lancarDoc(d); feitos++; prontas.add(d); } catch (e) { console.error(e); falhas.push(`${d.onde}: ${explicar(e)}`); } }
+  const l = prontos(); if (CG.andando || !await confirmar(`Lançar ${plural(l.length, 'documento', 'documentos')}?`, `${CG.filtro === 'todos' ? '' : `Só o filtro "${FILTROS.find(x => x[0] === CG.filtro)[1]}". `}${CG.de || CG.ate ? `Datas${CG.de ? ' de ' + fmtData(CG.de) : ''}${CG.ate ? ' até ' + fmtData(CG.ate) : ''}. ` : ''}${tamanho(l)} no total. ` + 'Os arquivos serão guardados no site, visíveis só para você. O que faltar aparece como pendência.', 'Lançar')) return;
+  let feitos = 0; const falhas = [], prontas = new Set(); CG.parar = false;
+  for (const d of l) { if (CG.parar) break; andar(`Lançando ${feitos + falhas.length + 1} de ${l.length}`); try { if (!jaNoSite(d.h)) await lancarDoc(d); feitos++; prontas.add(d); } catch (e) { console.error(e); falhas.push(`${d.onde}: ${explicar(e)}`); } }
   CG.docs = CG.docs.filter(d => !prontas.has(d)); CG.andando = ''; await gravarLista(); await limparArquivos(); await tentar(carregar); desenhar(); toast(`${plural(feitos, 'lançado', 'lançados')}.${falhas.length ? ` ${plural(falhas.length, 'falhou', 'falharam')}.` : ''}`);
   if (falhas.length) janela('Não foram lançados', `<ul>${falhas.map(x => `<li>${esc(x)}</li>`).join('')}</ul><p class="dica">Continuam na lista, para tentar de novo.</p>`);
 }
 $('#tela').addEventListener('input', e => { // guarda o que foi digitado e atualiza só o aviso, sem redesenhar a tela
-  const i = e.target.dataset.i; if (aba !== 'carga' || i === undefined || 'tipo' in e.target.dataset) return; const d = CG.docs[i]; d.c[e.target.dataset.k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; guardarLista();
+  const i = e.target.dataset.i; if (aba !== 'carga' || i === undefined || 'tipo' in e.target.dataset) return; const d = CG.docs[i]; d.c[e.target.dataset.k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; if (e.target.dataset.k === 'data') d.dataDe = 'usuario'; guardarLista();
   $(`[data-faltas="${i}"]`).innerHTML = faltasHtml(d); $('#cargaResumo').innerHTML = resumoCarga(); const b = $('[data-lancar]'); b.textContent = `Lançar ${prontos().length}`; b.disabled = !prontos().length;
 });
 $('#tela').addEventListener('change', e => {
   const x = e.target; if (x.id === 'pasta' && x.files.length) return void lerPasta(x.files);
-  if (x.id === 'cgTodos' && x.value) { CG.docs.forEach(d => { if (!d.c.pessoa_id) d.c.pessoa_id = +x.value; }); guardarLista(); return desenhar(); }
-  if ('tipo' in x.dataset && aba === 'carga') { CG.docs[x.dataset.i].tipo = x.value; guardarLista(); const y = scrollY; desenhar(); scrollTo(0, y); }
+  if (x.dataset.faixa) { CG[x.dataset.faixa] = x.value; CG.pag = 0; return desenhar(); }
+  if (x.id === 'cgTodos' && x.value) { filtrados().forEach(d => { if (!d.c.pessoa_id) d.c.pessoa_id = +x.value; }); guardarLista(); return desenhar(); }
+  if ('tipo' in x.dataset && aba === 'carga') { const d = CG.docs[x.dataset.i], sg = x.value === 'Sangue'; d.tipo = sg ? 'Exame' : x.value; d.sangue = sg; d.c.titulo = tituloSangue(d.c.titulo || '', sg); if (sg) d.c.tipo_exame = 'Laboratorial'; guardarLista(); const y = scrollY; desenhar(); scrollTo(0, y); }
 });
 $('#tela').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;
   if ('pasta' in b.dataset) $('#pasta').click();
-  if ('pastaNova' in b.dataset && await confirmar('Limpar a lista?', 'O que ainda não foi lançado sai da lista. Os arquivos do computador não mudam.', 'Limpar')) { CG.docs = []; CG.fora = []; desenhar(); await gravarLista(); await limparArquivos(); }
+  if ('pastaNova' in b.dataset && await confirmar('Limpar a lista?', 'O que ainda não foi lançado sai da lista. Os arquivos do computador não mudam.', 'Limpar')) { CG.docs = []; CG.fora = []; CG.filtro = 'todos'; CG.de = CG.ate = ''; CG.abertos.clear(); desenhar(); await gravarLista(); await limparArquivos(); }
+  if ('parar' in b.dataset) { CG.parar = true; b.disabled = true; b.textContent = 'Parando…'; }
+  if ('reler' in b.dataset) reler();
+  if ('detalhes' in b.dataset) { CG.abertos.add(b.dataset.detalhes); const y = scrollY; desenhar(); scrollTo(0, y); }
+  if ('semFaixa' in b.dataset) { CG.de = CG.ate = ''; CG.pag = 0; desenhar(); }
+  if ('filtrar' in b.dataset) { CG.filtro = b.dataset.filtrar; CG.pag = 0; desenhar(); }
+  if ('pag' in b.dataset) { CG.pag += +b.dataset.pag; desenhar(); scrollTo(0, 0); }
   if ('olhar' in b.dataset) { const u = URL.createObjectURL(CG.docs[b.dataset.olhar].f); window.open(u, '_blank', 'noopener'); setTimeout(() => URL.revokeObjectURL(u), 60000); }
   if ('lancar' in b.dataset) lancarTudo();
 });
