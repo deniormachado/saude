@@ -210,9 +210,33 @@ function pedirEndereco(pasta) {
       try { localStorage.setItem('saude-pastas', JSON.stringify({ ...enderecos(), [pasta]: e })); } catch (x) { console.warn(x); } fim(); res(e); });
     j.addEventListener('close', () => res('')); $('#endPasta', j).addEventListener('keydown', e => { if (e.key === 'Enter') $('[data-guardar]', j).click(); }); $('#endPasta', j).focus(); });
 }
+const promptVarios = l => `Transcreva ${l.length} documentos do meu computador, um de cada vez, na ordem da lista. A lista está no fim.
+
+Para cada documento:
+1. Se já existir na mesma pasta um arquivo com o mesmo nome e extensão .md, pule para o próximo.
+2. Abra o documento e faça a transcrição seguindo as regras abaixo.
+3. Salve só a transcrição, em texto UTF-8, na mesma pasta, com o mesmo nome e extensão .md. Exemplo: ${l[0]} vira ${semExt(l[0])}.md
+4. Nunca misture dados de documentos diferentes.
+Não altere, não mova e não apague os arquivos originais. No fim, liste quais foram salvos, quais foram pulados e quais não conseguiu ler.
+
+Regras da transcrição:
+${PEDIDO_IA}
+
+Documentos:
+${l.map((c, i) => `${i + 1}. ${c}`).join('\n')}`;
+function paraTranscrever() { // do filtro atual: sem os que já têm .md, as cópias, os "Não lançar" e os que disputariam o mesmo .md
+  const l = [], vistos = new Set(); let nomes = 0; for (const d of filtrados()) { if (d.md || d.copia || d.tipo === 'Não lançar') continue; const k = semExt(d.onde).normalize('NFC').toLowerCase(); if (vistos.has(k)) { nomes++; continue; } vistos.add(k); l.push(d); } return { l, nomes };
+}
+async function copiarVarios() {
+  const { l, nomes } = paraTranscrever(); if (!l.length) return toast('Nada para transcrever neste filtro.');
+  for (const p of new Set(l.map(d => pastaDe(d.onde)))) if (!enderecos()[p] && !await pedirEndereco(p)) return; const e = enderecos();
+  await levar(promptVarios(l.map(d => enderecoDe(d.onde, e[pastaDe(d.onde)]))), `Prompt copiado com ${plural(l.length, 'documento', 'documentos')}.${nomes ? ` ${plural(nomes, 'ficou', 'ficaram')} de fora por ter o mesmo nome de outro na pasta.` : ''} Quando a IA terminar, adicione a mesma pasta.`); desenhar();
+}
 async function copiarPrompt(d) {
-  const pasta = pastaDe(d.onde), base = enderecos()[pasta] || await pedirEndereco(pasta); if (!base) return; const t = promptArquivo(enderecoDe(d.onde, base));
-  try { await navigator.clipboard.writeText(t); toast('Prompt copiado. Cole na IA e, quando ela salvar, use Carregar .md.'); }
+  const pasta = pastaDe(d.onde), base = enderecos()[pasta] || await pedirEndereco(pasta); if (base) await levar(promptArquivo(enderecoDe(d.onde, base)), 'Prompt copiado. Cole na IA e, quando ela salvar, use Carregar .md.');
+}
+async function levar(t, aviso) {
+  try { await navigator.clipboard.writeText(t); toast(aviso); }
   catch { const j = janela('Copie o prompt', '<div class="f"><textarea rows="14" readonly></textarea></div>'); $('textarea', j).value = t; $('textarea', j).select(); }
 }
 async function usarMd(d, f) {
@@ -358,6 +382,7 @@ TELAS.carga = () => {
   const paginas = pags > 1 ? `<div class="linha"><button class="btn small" data-pag="-1"${CG.pag ? '' : ' disabled'}>Anteriores</button><span>Página ${CG.pag + 1} de ${pags}</span><button class="btn small" data-pag="1"${CG.pag < pags - 1 ? '' : ' disabled'}>Próximos</button></div>` : '';
   const vagos = todos.some(d => CAMPOS_CARGA[d.tipo] && !d.c.pessoa_id);
   return topo + (velhos ? `<div class="aviso">${plural(velhos, 'documento foi lido', 'documentos foram lidos')} antes de o site saber ler digitalizados e separar exames de sangue. <button class="btn small" data-reler>Ler de novo</button></div>` : '') + chips(FILTROS.map(([k, r, f]) => [k, `${r} (${CG.docs.filter(d => f(d) && naFaixa(d)).length})`]).filter(([k, r]) => k === 'todos' || k === CG.filtro || !r.endsWith(' (0)')), CG.filtro, 'filtrar') + `<div class="linha"><label for="cgDe">De</label><input type="date" id="cgDe" data-faixa="de" style="width:auto" value="${esc(CG.de)}"><label for="cgAte">até</label><input type="date" id="cgAte" data-faixa="ate" style="width:auto" value="${esc(CG.ate)}">${CG.de || CG.ate ? '<button class="btn small" data-sem-faixa>Todas as datas</button>' : ''}</div>` + (CG.de && CG.ate && CG.de > CG.ate ? '<div class="aviso">A data inicial é depois da final.</div>' : '') + `<div class="painel"><div class="linha" style="margin:0"><span id="cargaResumo">${resumoCarga()}</span><span class="sp"></span>${campo}<button class="btn" data-pasta-nova>Limpar lista</button><button class="btn" data-pasta>${toque ? 'Adicionar arquivos' : 'Adicionar pasta'}</button><button class="btn primary" data-lancar${prontos().length ? '' : ' disabled'}>Lançar ${prontos().length}</button></div>
+    ${toque || !paraTranscrever().l.length ? '' : `<div class="linha" style="margin:8px 0 0"><button class="btn" data-prompt-varios>Copiar prompt ${paraTranscrever().l.length === 1 ? 'de 1 documento' : `dos ${paraTranscrever().l.length} documentos`}</button><span class="dica">Do filtro e da faixa de datas escolhidos, sem cópias e sem os que já têm .md.</span></div>`}
     ${toque ? '' : [...new Set(CG.docs.map(d => pastaDe(d.onde)))].filter(p => enderecos()[p]).map(p => `<p class="dica" style="overflow-wrap:anywhere">Endereço usado no prompt: ${esc(enderecos()[p])} <button class="btn small" data-endereco="${esc(p)}">Trocar</button></p>`).join('')}
     ${prontos().reduce((s, d) => s + d.f.size, 0) > 838860800 ? '<p class="dica"><b>Atenção:</b> o plano gratuito do Supabase guarda 1 GB de arquivos. Lance por partes, usando os filtros.</p>' : ''}
     <p class="dica">Confira cada um com o documento aberto: a leitura automática pode errar. O que ainda faltar vira pendência no site.</p><p class="dica">${listaPronta ? 'Pode fechar e continuar depois: a lista fica guardada neste navegador, neste aparelho, até você lançar, limpar ou sair.' : 'Este navegador não permite guardar a lista: lance antes de fechar a página.'}${toque ? '' : ' Também dá para arrastar mais pastas para cá.'}</p>${vagos ? `<div class="linha" style="margin:0"><label for="cgTodos">Sem pessoa identificada são de</label><select id="cgTodos">${optar([['', '— escolha —'], ...D.pessoas.filter(meu).map(p => [p.id, p.nome])], '')}</select></div>` : ''}</div>` + paginas + (todos.slice(CG.pag * POR_PAG, (CG.pag + 1) * POR_PAG).map(d => cartao(d, indice.get(d))).join('') || vazio('Nenhum documento neste filtro.')) + paginas + fora;
@@ -403,6 +428,7 @@ $('#tela').addEventListener('click', async e => {
   if ('filtrar' in b.dataset) { CG.filtro = b.dataset.filtrar; CG.pag = 0; desenhar(); }
   if ('pag' in b.dataset) { CG.pag += +b.dataset.pag; desenhar(); scrollTo(0, 0); }
   if ('prompt' in b.dataset) copiarPrompt(CG.docs[b.dataset.prompt]);
+  if ('promptVarios' in b.dataset) copiarVarios();
   if ('md' in b.dataset) carregarMd(CG.docs[b.dataset.md]);
   if ('endereco' in b.dataset && await pedirEndereco(b.dataset.endereco)) desenhar();
   if ('colar' in b.dataset) abrirColar(CG.docs[b.dataset.colar]);
