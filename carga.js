@@ -243,6 +243,10 @@ async function usarMd(d, f) {
   if (f.size > 2097152) throw new Error('arquivo de texto grande demais'); const b = await f.arrayBuffer(); let t; try { t = new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { t = new TextDecoder('windows-1252').decode(b); }
   t = t.trim(); if (!t) throw new Error('arquivo de texto vazio'); const x = usarColado(d, t); d.leu = d.leu.replace('o texto colado', 'o arquivo ' + f.name); d.md = `${f.lastModified}-${f.size}`; return x;
 }
+async function lerPeloMd(f, onde, md) { // null quando o .md não serve: aí o documento é lido normalmente
+  const d = { f, onde, ...extrair('', f.name, onde) };
+  try { const x = await usarMd(d, md); if (!x.tipo || md.size < 30) return null; d.marca = x.marca; delete d.f; delete d.onde; return d; } catch (e) { console.warn(e); return null; }
+}
 function carregarMd(d) {
   const c = document.createElement('input'); c.type = 'file'; c.accept = '.md,.txt,text/markdown,text/plain';
   c.onchange = async () => { const f = c.files[0]; if (!f) return; const certo = semExt(d.f.name) + '.md';
@@ -297,6 +301,9 @@ async function emFila(l, rotulo, faz) { // alguns por vez, com o tempo que falta
 }
 async function lerPasta(lista) { // soma ao que já está na lista: dá para escolher várias pastas, uma depois da outra
   if (CG.andando) return; navigator.storage?.persist?.().catch(() => {}); let cheio = false; const antes = CG.docs.length, vistos = new Map(CG.docs.map(d => [d.h, d.onde])), l = [...lista].sort((a, b) => caminho(a).localeCompare(caminho(b)));
+  const chaveMd = o => semExt(o).normalize('NFC').toLowerCase(), donos = new Map(), mdDe = new Map(); let comMd = 0; // .md de mesmo nome vale no lugar da leitura do documento
+  for (const o of new Set([...CG.docs.map(d => d.onde), ...l.filter(f => TIPOS_ARQ[f.name.split('.').pop().toLowerCase()]).map(caminho)])) donos.set(chaveMd(o), (donos.get(chaveMd(o)) || 0) + 1);
+  for (const f of l) if (/\.md$/i.test(f.name) && donos.get(chaveMd(caminho(f))) === 1) mdDe.set(chaveMd(caminho(f)), f);
   const mds = [], faltam = await emFila(l, 'Lendo', async f => {
     const mime = TIPOS_ARQ[f.name.split('.').pop().toLowerCase()], onde = caminho(f);
     if (/^(\.|~\$|desktop\.ini|thumbs\.db)/i.test(f.name)) return;
@@ -305,11 +312,11 @@ async function lerPasta(lista) { // soma ao que já está na lista: dá para esc
     try {
       const h = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await f.arrayBuffer()))].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 40);
       if (vistos.has(h)) { if (vistos.get(h) !== onde) CG.fora.push([onde, 'repetido: já está na lista']); return; } vistos.set(h, onde); if (jaNoSite(h)) return void CG.fora.push([onde, 'já lançado']); // a mesma pasta de novo continua de onde parou
-      const arq = new File([f], f.name, { type: mime }), d = { f: arq, onde, h, ...await lerDocumento(arq, onde) }; CG.docs.push(d); guardarLista();
+      const arq = new File([f], f.name, { type: mime }), md = mdDe.get(chaveMd(onde)), pelo = md && await lerPeloMd(arq, onde, md), d = { f: arq, onde, h, ...pelo || await lerDocumento(arq, onde) }; if (pelo) comMd++; CG.docs.push(d); guardarLista();
       if (!cheio) try { await guardarArquivo(d); } catch (e) { cheio = true; avisaLocal(e); }
     } catch (e) { console.warn(e); CG.fora.push([onde, 'não consegui abrir']); }
   });
-  let comMd = 0; for (const [onde, f] of mds) { // o mesmo .md não é aplicado duas vezes, para não apagar correções
+  for (const [onde, f] of mds) { // o mesmo .md não é aplicado duas vezes, para não apagar correções
     const a = CG.docs.filter(d => mesmo(semExt(d.onde), semExt(onde))), d = a[0]; if (a.length !== 1) { CG.fora.push([onde, a.length ? 'há mais de um documento com este nome: use Carregar .md' : 'texto sem documento de mesmo nome na lista']); continue; }
     if (d.md !== `${f.lastModified}-${f.size}`) try { await usarMd(d, f); comMd++; } catch (e) { CG.fora.push([onde, e.message]); } }
   await terminarLeitura(); const n = CG.docs.length - antes;
