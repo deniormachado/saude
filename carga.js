@@ -148,6 +148,43 @@ function extrair(texto, nome, onde = nome) {
     cpf: /\b\d{3}\.?\d{3}\.?\d{3}-\d{2}\b/.test(texto) };
 }
 
+// ---------- texto colado: transcrição feita por fora (por exemplo, por uma IA) ----------
+const PEDIDO_IA = `Transcreva este documento fielmente, sem resumir, interpretar ou corrigir.
+Comece com uma linha para cada item: Tipo do documento, Paciente, Data da coleta (ou de emissão), Laboratório (ou quem emitiu).
+Se for exame, escreva depois um resultado por linha: nome; valor; unidade; referência
+Se for outro documento, transcreva o texto completo.
+Mantenha as vírgulas e os sinais < e > como no original. Datas em dia/mês/ano.
+Se algo não estiver legível, escreva [ilegível]. Nunca complete por dedução.`;
+function lerColado(texto, nome, onde) { // aceita texto simples, "nome; valor; unidade; referência" e tabela em markdown
+  const limpo = texto.replace(/\r/g, '').replace(/\*\*|`+/g, '').replace(/^[ \t]*(#+|>|[-*•])[ \t]+/gm, '').replace(/\b((?:19|20)\d{2})-(\d{2})-(\d{2})\b/g, '$3/$2/$1'), res = [], resto = [], vistos = new Set(); let semRef = 0, pulados = 0;
+  for (const l of limpo.split('\n').map(l => l.trim()).filter(Boolean)) {
+    const tab = l.startsWith('|'), p = (tab ? l.replace(/^\||\|$/g, '').split('|') : l.split(';')).map(x => x.trim().replace(/;/g, ','));
+    if (tab && p.every(x => /^:?-*:?$/.test(x))) continue;
+    if (p.length < 2 || !p[0] || !p[1] || !tab && p[0].includes(':') || /^(resultado|valor)/i.test(p[1])) { resto.push(p.join(' ')); continue; }
+    if (/ileg[ií]vel/i.test(p[1])) { pulados++; continue; } if (/^(-|–|—)$/.test(p[2] || '')) p[2] = ''; if (/^(-|–|—)$/.test(p[3] || '')) p[3] = '';
+    const m = !p[2] && /^(-?\d[\d.,]*)\s+(\D\S*)$/.exec(p[1]); if (m) [p[1], p[2]] = [m[1], m[2]];
+    const k = norm(p[0]); if (vistos.has(k)) { pulados++; continue; } vistos.add(k); // o mesmo nome duas vezes: fica o primeiro e avisa
+    const linha = n => p.slice(0, n).join('; ').replace(/(; ?)+$/, ''); try { lerResultados(linha(4)); res.push(linha(4)); } catch { semRef++; res.push(linha(3)); }
+  }
+  const x = extrair(limpo, nome, onde), diz = norm(/^tipo[^:\n]*:(.*)$/im.exec(limpo)?.[1]); if (diz && /sangue/.test(diz)) { x.tipo = 'Exame'; x.sangue = true; } else if (diz) { const t = identificarNome(diz); if (t) { x.tipo = t[0]; if (t[1]) x.c.comprovante_tipo = t[1]; if (t[0] !== 'Exame') x.sangue = false; } }
+  if (res.length && !x.tipo) x.tipo = 'Exame'; x.c._res = x.tipo !== 'Exame' ? '' : res.length ? res.join('\n') : acharResultados(resto.join('\n')); return { ...x, semRef, pulados };
+}
+function usarColado(d, texto) { // o que veio no texto vale mais que a leitura automática; pessoa e nome que já estavam ficam
+  const x = lerColado(texto, d.f.name, d.onde), avisos = []; if (x.semRef) avisos.push(`${plural(x.semRef, 'referência não entendida', 'referências não entendidas')}`); if (x.pulados) avisos.push(`${plural(x.pulados, 'resultado ilegível ou repetido ficou de fora', 'resultados ilegíveis ou repetidos ficaram de fora')}`);
+  if (x.tipo) { d.tipo = x.tipo; d.sangue = x.sangue; delete d.copia; } if (x.c.data) d.dataDe = x.dataDe;
+  for (const k in x.c) if (x.c[k] && !(d.c[k] && ['pessoa_id', 'descricao', 'titulo'].includes(k))) d.c[k] = x.c[k]; d.c.titulo = tituloSangue(d.c.titulo || '', d.tipo === 'Exame' && d.sangue);
+  d.leu = 'Preenchido com o texto colado: confira cada valor com o documento' + (avisos.length ? ' (' + avisos.join('; ') + ')' : ''); d.img = false; d.v = LEITURA; return x;
+}
+function abrirColar(d) {
+  const j = janela('Colar texto do documento', `<p style="margin-top:0;overflow-wrap:anywhere"><b>${esc(d.onde)}</b></p><p class="dica">Cole aqui a transcrição (texto ou .md). O site preenche tipo, data e resultados para você conferir.</p>
+    <div class="f"><label for="colado">Texto</label><textarea id="colado" rows="10"></textarea></div><p class="dica">Vai usar uma IA? Copie a instrução e envie junto com o documento. Uma IA na internet recebe o laudo inteiro, com nome e dados de saúde.</p>
+    <div class="linha" style="margin:0"><button class="btn" type="button" data-pedido>Copiar instrução</button><span class="sp"></span><button class="btn primary" type="button" data-usar>Usar texto</button></div>`, async (b, dl, fim) => {
+    if ('pedido' in b.dataset) { try { await navigator.clipboard.writeText(PEDIDO_IA); b.textContent = 'Copiada'; } catch { const t = $('#colado', dl); if (!t.value) { t.value = PEDIDO_IA; t.select(); } toast('Não consegui copiar sozinho: copie o texto do quadro.'); } return; }
+    if (!('usar' in b.dataset)) return; const texto = $('#colado', dl).value.trim(); if (!texto) return toast('Cole o texto primeiro.'); if (texto === PEDIDO_IA) return toast('Esta é a instrução. Cole a resposta da IA.');
+    const x = usarColado(d, texto); CG.abertos.add(d.h); guardarLista(); fim(); const y = scrollY; desenhar(); scrollTo(0, y); const n = x.c._res ? x.c._res.split('\n').length : 0; toast(n ? `${plural(n, 'resultado preenchido', 'resultados preenchidos')}. Confira com o documento.` : x.tipo ? 'Dados preenchidos. Confira com o documento.' : 'Não identifiquei o documento: escolha o tipo.');
+  }); $('#colado', j).focus();
+}
+
 // ---------- lista guardada neste navegador, para continuar depois de fechar ----------
 // por usuário: "lista" (o que foi lido e preenchido) e "arq|código" (o arquivo); some ao lançar, limpar ou sair
 let bancoLocal = null, listaPronta = false, esperaLista = 0;
@@ -257,7 +294,7 @@ function cartao(d, i) {
     if (t === 'check') return `<div class="f check full"><input type="checkbox" ${a}${v ? ' checked' : ''}><label for="${id}">${r}</label></div>`;
     return `<div class="f${t === 'area' ? ' full' : ''}"><label for="${id}">${r}</label>${Array.isArray(t) ? `<select ${a}>${optar([['', '— escolha —'], ...t], v)}</select>` : t === 'area' ? `<textarea ${a}>${esc(v)}</textarea>` : `<input ${a} ${t === 'date' ? 'type="date"' : k === 'valor' ? 'inputmode="decimal"' : ''} value="${esc(v)}">`}</div>`; };
   const curto = CG.docs.length > POR_PAG && !CG.abertos.has(d.h); // lista grande: uma linha com tipo e data, e o resto em "Detalhes"
-  return `<div class="painel"><div class="linha"><b style="overflow-wrap:anywhere;flex:1 1 200px">${esc(d.onde)}</b><button class="btn small" data-olhar="${i}">Ver documento</button><select data-i="${i}" data-tipo aria-label="O que é este documento">${optar(OPC_TIPO, d.tipo === 'Exame' && d.sangue ? 'Sangue' : d.tipo)}</select>${curto && CAMPOS_CARGA[d.tipo] ? `<input type="date" data-i="${i}" data-k="data" aria-label="Data" style="width:auto" value="${esc(d.c.data)}">` : ''}${curto ? `<button class="btn small" data-detalhes="${esc(d.h)}">Detalhes</button>` : ''}</div>
+  return `<div class="painel"><div class="linha"><b style="overflow-wrap:anywhere;flex:1 1 200px">${esc(d.onde)}</b><button class="btn small" data-olhar="${i}">Ver documento</button><button class="btn small" data-colar="${i}">Colar texto</button><select data-i="${i}" data-tipo aria-label="O que é este documento">${optar(OPC_TIPO, d.tipo === 'Exame' && d.sangue ? 'Sangue' : d.tipo)}</select>${curto && CAMPOS_CARGA[d.tipo] ? `<input type="date" data-i="${i}" data-k="data" aria-label="Data" style="width:auto" value="${esc(d.c.data)}">` : ''}${curto ? `<button class="btn small" data-detalhes="${esc(d.h)}">Detalhes</button>` : ''}</div>
     ${d.copia ? `<p class="dica">Parece cópia de <b>${esc(d.copia)}</b>: não será lançado. Se não for, escolha o tipo.</p>` : ''}${d.leu ? `<p class="dica">${esc(d.leu)}.</p>` : ''}${!curto && CAMPOS_CARGA[d.tipo] ? `<div class="grid"><div class="f"><label for="cg${i}_p">Para quem</label><select id="cg${i}_p" data-i="${i}" data-k="pessoa_id">${optar([['', '— escolha —'], ...D.pessoas.filter(meu).map(p => [p.id, p.nome])], d.c.pessoa_id)}</select></div>${CAMPOS_CARGA[d.tipo].map(campo).join('')}</div>` : ''}<div data-faltas="${i}" style="margin-top:8px">${faltasHtml(d)}</div></div>`;
 }
 TELAS.carga = () => {
@@ -315,6 +352,7 @@ $('#tela').addEventListener('click', async e => {
   if ('semFaixa' in b.dataset) { CG.de = CG.ate = ''; CG.pag = 0; desenhar(); }
   if ('filtrar' in b.dataset) { CG.filtro = b.dataset.filtrar; CG.pag = 0; desenhar(); }
   if ('pag' in b.dataset) { CG.pag += +b.dataset.pag; desenhar(); scrollTo(0, 0); }
+  if ('colar' in b.dataset) abrirColar(CG.docs[b.dataset.colar]);
   if ('olhar' in b.dataset) { const u = URL.createObjectURL(CG.docs[b.dataset.olhar].f); window.open(u, '_blank', 'noopener'); setTimeout(() => URL.revokeObjectURL(u), 60000); }
   if ('lancar' in b.dataset) lancarTudo();
 });
