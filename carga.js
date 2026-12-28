@@ -181,8 +181,53 @@ function abrirColar(d) {
     <div class="linha" style="margin:0"><button class="btn" type="button" data-pedido>Copiar instrução</button><span class="sp"></span><button class="btn primary" type="button" data-usar>Usar texto</button></div>`, async (b, dl, fim) => {
     if ('pedido' in b.dataset) { try { await navigator.clipboard.writeText(PEDIDO_IA); b.textContent = 'Copiada'; } catch { const t = $('#colado', dl); if (!t.value) { t.value = PEDIDO_IA; t.select(); } toast('Não consegui copiar sozinho: copie o texto do quadro.'); } return; }
     if (!('usar' in b.dataset)) return; const texto = $('#colado', dl).value.trim(); if (!texto) return toast('Cole o texto primeiro.'); if (texto === PEDIDO_IA) return toast('Esta é a instrução. Cole a resposta da IA.');
-    const x = usarColado(d, texto); CG.abertos.add(d.h); guardarLista(); fim(); const y = scrollY; desenhar(); scrollTo(0, y); const n = x.c._res ? x.c._res.split('\n').length : 0; toast(n ? `${plural(n, 'resultado preenchido', 'resultados preenchidos')}. Confira com o documento.` : x.tipo ? 'Dados preenchidos. Confira com o documento.' : 'Não identifiquei o documento: escolha o tipo.');
+    const x = usarColado(d, texto); fim(); depoisDoTexto(d, x);
   }); $('#colado', j).focus();
+}
+
+// ---------- prompt com o endereço do arquivo, para uma IA que abre e salva arquivos no computador ----------
+// o navegador só conta o caminho a partir da pasta escolhida; o começo o usuário informa uma vez por pasta
+const semExt = s => s.replace(/\.[^.\/\\]+$/, ''), pastaDe = onde => onde.includes('/') ? onde.split('/')[0] : '', mesmo = (a, b) => a.normalize('NFC').toLowerCase() === b.normalize('NFC').toLowerCase();
+const enderecos = () => { try { return JSON.parse(localStorage.getItem('saude-pastas')) || {}; } catch { return {}; } };
+function arrumarEndereco(s, pasta) { // aceita o endereço da própria pasta ou da pasta de cima; vazio se não parece um endereço
+  s = s.trim().replace(/^["']|["']$/g, '').trim(); if (!/^([a-z]:[\\/]?|\\\\[^\\]|\/)/i.test(s)) return ''; const b = s.startsWith('/') ? '/' : '\\'; if (b === '\\') s = s.replace(/\//g, b);
+  s = s.replace(/[\\/]+$/, ''); return !pasta || mesmo(s.split(b).at(-1), pasta) ? s : s + b + pasta;
+}
+const enderecoDe = (onde, base) => { const b = base.startsWith('/') ? '/' : '\\'; return [base, ...onde.split('/').slice(onde.includes('/') ? 1 : 0)].join(b); };
+const promptArquivo = c => `Abra este arquivo do meu computador:
+${c}
+
+${PEDIDO_IA}
+
+Salve só a transcrição, em texto UTF-8, neste arquivo, na mesma pasta:
+${semExt(c)}.md
+Não altere, não mova e não apague o arquivo original.`;
+function pedirEndereco(pasta) {
+  return new Promise(res => { const j = janela('Onde fica a pasta?', `<p style="margin-top:0">O navegador não conta ao site o endereço completo. Informe uma vez o endereço ${pasta ? `da pasta <b>${esc(pasta)}</b>` : 'da pasta onde estão os arquivos'}.</p>
+    <div class="f"><label for="endPasta">Endereço da pasta</label><input id="endPasta" placeholder="Ex.: G:\\Meu Drive\\${esc(pasta || 'saúde')}" value="${esc(enderecos()[pasta] || '')}"></div><p class="dica">No Windows, abra a pasta, clique na barra de endereço e copie. Fica guardado só neste navegador.</p>
+    <div class="linha" style="margin:0"><span class="sp"></span><button class="btn primary" type="button" data-guardar>Guardar</button></div>`, (b, d, fim) => {
+      if (!('guardar' in b.dataset)) return; const e = arrumarEndereco($('#endPasta', d).value, pasta); if (!e) return toast('Use o endereço completo, como G:\\Meu Drive\\saúde.');
+      try { localStorage.setItem('saude-pastas', JSON.stringify({ ...enderecos(), [pasta]: e })); } catch (x) { console.warn(x); } fim(); res(e); });
+    j.addEventListener('close', () => res('')); $('#endPasta', j).addEventListener('keydown', e => { if (e.key === 'Enter') $('[data-guardar]', j).click(); }); $('#endPasta', j).focus(); });
+}
+async function copiarPrompt(d) {
+  const pasta = pastaDe(d.onde), base = enderecos()[pasta] || await pedirEndereco(pasta); if (!base) return; const t = promptArquivo(enderecoDe(d.onde, base));
+  try { await navigator.clipboard.writeText(t); toast('Prompt copiado. Cole na IA e, quando ela salvar, use Carregar .md.'); }
+  catch { const j = janela('Copie o prompt', '<div class="f"><textarea rows="14" readonly></textarea></div>'); $('textarea', j).value = t; $('textarea', j).select(); }
+}
+async function usarMd(d, f) {
+  if (f.size > 2097152) throw new Error('arquivo de texto grande demais'); const b = await f.arrayBuffer(); let t; try { t = new TextDecoder('utf-8', { fatal: true }).decode(b); } catch { t = new TextDecoder('windows-1252').decode(b); }
+  t = t.trim(); if (!t) throw new Error('arquivo de texto vazio'); const x = usarColado(d, t); d.leu = d.leu.replace('o texto colado', 'o arquivo ' + f.name); d.md = `${f.lastModified}-${f.size}`; return x;
+}
+function carregarMd(d) {
+  const c = document.createElement('input'); c.type = 'file'; c.accept = '.md,.txt,text/markdown,text/plain';
+  c.onchange = async () => { const f = c.files[0]; if (!f) return; const certo = semExt(d.f.name) + '.md';
+    if (!mesmo(semExt(f.name), semExt(d.f.name)) && !await confirmar('Este é o arquivo certo?', `Você escolheu "${f.name}", mas o documento pede "${certo}".`, 'Usar assim mesmo')) return;
+    try { depoisDoTexto(d, await usarMd(d, f)); } catch (e) { toast(`Não consegui usar: ${e.message}.`); } }; c.click();
+}
+function depoisDoTexto(d, x) {
+  CG.abertos.add(d.h); guardarLista(); const y = scrollY; desenhar(); scrollTo(0, y); const n = x.c._res ? x.c._res.split('\n').length : 0;
+  toast(n ? `${plural(n, 'resultado preenchido', 'resultados preenchidos')}. Confira com o documento.` : x.tipo ? 'Dados preenchidos. Confira com o documento.' : 'Não identifiquei o documento: escolha o tipo.');
 }
 
 // ---------- lista guardada neste navegador, para continuar depois de fechar ----------
@@ -211,7 +256,7 @@ async function recuperarLista() {
     CG.docs = docs; CG.fora = g?.fora || []; listaPronta = true; await limparArquivos();
   } catch (e) { console.warn(e); } // navegador sem armazenamento: a carga funciona, só não fica guardada
 }
-const esquecerLista = () => local('readwrite', s => s.delete(meusLocais())).catch(e => console.warn(e));
+const esquecerLista = () => localStorage.removeItem('saude-pastas') ?? local('readwrite', s => s.delete(meusLocais())).catch(e => console.warn(e));
 const faltaLancar = () => CG.docs.filter(d => d.tipo !== 'Não lançar').length;
 document.addEventListener('visibilitychange', () => { if (document.hidden && esperaLista) gravarLista(); });
 
@@ -228,9 +273,10 @@ async function emFila(l, rotulo, faz) { // alguns por vez, com o tempo que falta
 }
 async function lerPasta(lista) { // soma ao que já está na lista: dá para escolher várias pastas, uma depois da outra
   if (CG.andando) return; navigator.storage?.persist?.().catch(() => {}); let cheio = false; const antes = CG.docs.length, vistos = new Map(CG.docs.map(d => [d.h, d.onde])), l = [...lista].sort((a, b) => caminho(a).localeCompare(caminho(b)));
-  const faltam = await emFila(l, 'Lendo', async f => {
+  const mds = [], faltam = await emFila(l, 'Lendo', async f => {
     const mime = TIPOS_ARQ[f.name.split('.').pop().toLowerCase()], onde = caminho(f);
     if (/^(\.|~\$|desktop\.ini|thumbs\.db)/i.test(f.name)) return;
+    if (/\.md$/i.test(f.name)) return void mds.push([onde, f]);
     if (!mime || !f.size) return void CG.fora.push([onde, 'tipo de arquivo não aceito']); if (f.size > 26214400) return void CG.fora.push([onde, 'arquivo grande demais']);
     try {
       const h = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await f.arrayBuffer()))].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 40);
@@ -239,8 +285,11 @@ async function lerPasta(lista) { // soma ao que já está na lista: dá para esc
       if (!cheio) try { await guardarArquivo(d); } catch (e) { cheio = true; avisaLocal(e); }
     } catch (e) { console.warn(e); CG.fora.push([onde, 'não consegui abrir']); }
   });
+  let comMd = 0; for (const [onde, f] of mds) { // o mesmo .md não é aplicado duas vezes, para não apagar correções
+    const a = CG.docs.filter(d => mesmo(semExt(d.onde), semExt(onde))), d = a[0]; if (a.length !== 1) { CG.fora.push([onde, a.length ? 'há mais de um documento com este nome: use Carregar .md' : 'texto sem documento de mesmo nome na lista']); continue; }
+    if (d.md !== `${f.lastModified}-${f.size}`) try { await usarMd(d, f); comMd++; } catch (e) { CG.fora.push([onde, e.message]); } }
   await terminarLeitura(); const n = CG.docs.length - antes;
-  toast(faltam ? `Parei com ${faltam} por ler. Para continuar, adicione a mesma pasta: o que já foi lido não é lido de novo.` : antes ? `${plural(n, 'documento novo', 'documentos novos')} na lista. Total: ${CG.docs.length}.` : `${plural(n, 'documento para conferir', 'documentos para conferir')}.`); if (cheio) avisaLocal('sem espaço');
+  toast(faltam ? `Parei com ${faltam} por ler. Para continuar, adicione a mesma pasta: o que já foi lido não é lido de novo.` : antes ? `${plural(n, 'documento novo', 'documentos novos')} na lista. Total: ${CG.docs.length}.` : `${plural(n, 'documento para conferir', 'documentos para conferir')}.`); if (comMd) toast(`${plural(comMd, 'documento preenchido', 'documentos preenchidos')} com o .md da pasta.`); if (cheio) avisaLocal('sem espaço');
 }
 async function terminarLeitura() {
   CG.fora = [...new Map(CG.fora.map(x => [x.join('|'), x])).values()]; CG.docs.sort((a, b) => a.onde.localeCompare(b.onde)); acharCopias([...CG.docs].sort((a, b) => a.onde.length - b.onde.length)); CG.pag = 0; await fecharOcr(); await gravarLista(); andar('');
@@ -294,7 +343,7 @@ function cartao(d, i) {
     if (t === 'check') return `<div class="f check full"><input type="checkbox" ${a}${v ? ' checked' : ''}><label for="${id}">${r}</label></div>`;
     return `<div class="f${t === 'area' ? ' full' : ''}"><label for="${id}">${r}</label>${Array.isArray(t) ? `<select ${a}>${optar([['', '— escolha —'], ...t], v)}</select>` : t === 'area' ? `<textarea ${a}>${esc(v)}</textarea>` : `<input ${a} ${t === 'date' ? 'type="date"' : k === 'valor' ? 'inputmode="decimal"' : ''} value="${esc(v)}">`}</div>`; };
   const curto = CG.docs.length > POR_PAG && !CG.abertos.has(d.h); // lista grande: uma linha com tipo e data, e o resto em "Detalhes"
-  return `<div class="painel"><div class="linha"><b style="overflow-wrap:anywhere;flex:1 1 200px">${esc(d.onde)}</b><button class="btn small" data-olhar="${i}">Ver documento</button><button class="btn small" data-colar="${i}">Colar texto</button><select data-i="${i}" data-tipo aria-label="O que é este documento">${optar(OPC_TIPO, d.tipo === 'Exame' && d.sangue ? 'Sangue' : d.tipo)}</select>${curto && CAMPOS_CARGA[d.tipo] ? `<input type="date" data-i="${i}" data-k="data" aria-label="Data" style="width:auto" value="${esc(d.c.data)}">` : ''}${curto ? `<button class="btn small" data-detalhes="${esc(d.h)}">Detalhes</button>` : ''}</div>
+  return `<div class="painel"><div class="linha"><b style="overflow-wrap:anywhere;flex:1 1 200px">${esc(d.onde)}</b><button class="btn small" data-olhar="${i}">Ver documento</button>${matchMedia('(pointer:coarse)').matches ? '' : `<button class="btn small" data-prompt="${i}">Copiar prompt</button>`}<button class="btn small" data-md="${i}">Carregar .md</button><button class="btn small" data-colar="${i}">Colar texto</button><select data-i="${i}" data-tipo aria-label="O que é este documento">${optar(OPC_TIPO, d.tipo === 'Exame' && d.sangue ? 'Sangue' : d.tipo)}</select>${curto && CAMPOS_CARGA[d.tipo] ? `<input type="date" data-i="${i}" data-k="data" aria-label="Data" style="width:auto" value="${esc(d.c.data)}">` : ''}${curto ? `<button class="btn small" data-detalhes="${esc(d.h)}">Detalhes</button>` : ''}</div>
     ${d.copia ? `<p class="dica">Parece cópia de <b>${esc(d.copia)}</b>: não será lançado. Se não for, escolha o tipo.</p>` : ''}${d.leu ? `<p class="dica">${esc(d.leu)}.</p>` : ''}${!curto && CAMPOS_CARGA[d.tipo] ? `<div class="grid"><div class="f"><label for="cg${i}_p">Para quem</label><select id="cg${i}_p" data-i="${i}" data-k="pessoa_id">${optar([['', '— escolha —'], ...D.pessoas.filter(meu).map(p => [p.id, p.nome])], d.c.pessoa_id)}</select></div>${CAMPOS_CARGA[d.tipo].map(campo).join('')}</div>` : ''}<div data-faltas="${i}" style="margin-top:8px">${faltasHtml(d)}</div></div>`;
 }
 TELAS.carga = () => {
@@ -309,6 +358,7 @@ TELAS.carga = () => {
   const paginas = pags > 1 ? `<div class="linha"><button class="btn small" data-pag="-1"${CG.pag ? '' : ' disabled'}>Anteriores</button><span>Página ${CG.pag + 1} de ${pags}</span><button class="btn small" data-pag="1"${CG.pag < pags - 1 ? '' : ' disabled'}>Próximos</button></div>` : '';
   const vagos = todos.some(d => CAMPOS_CARGA[d.tipo] && !d.c.pessoa_id);
   return topo + (velhos ? `<div class="aviso">${plural(velhos, 'documento foi lido', 'documentos foram lidos')} antes de o site saber ler digitalizados e separar exames de sangue. <button class="btn small" data-reler>Ler de novo</button></div>` : '') + chips(FILTROS.map(([k, r, f]) => [k, `${r} (${CG.docs.filter(d => f(d) && naFaixa(d)).length})`]).filter(([k, r]) => k === 'todos' || k === CG.filtro || !r.endsWith(' (0)')), CG.filtro, 'filtrar') + `<div class="linha"><label for="cgDe">De</label><input type="date" id="cgDe" data-faixa="de" style="width:auto" value="${esc(CG.de)}"><label for="cgAte">até</label><input type="date" id="cgAte" data-faixa="ate" style="width:auto" value="${esc(CG.ate)}">${CG.de || CG.ate ? '<button class="btn small" data-sem-faixa>Todas as datas</button>' : ''}</div>` + (CG.de && CG.ate && CG.de > CG.ate ? '<div class="aviso">A data inicial é depois da final.</div>' : '') + `<div class="painel"><div class="linha" style="margin:0"><span id="cargaResumo">${resumoCarga()}</span><span class="sp"></span>${campo}<button class="btn" data-pasta-nova>Limpar lista</button><button class="btn" data-pasta>${toque ? 'Adicionar arquivos' : 'Adicionar pasta'}</button><button class="btn primary" data-lancar${prontos().length ? '' : ' disabled'}>Lançar ${prontos().length}</button></div>
+    ${toque ? '' : [...new Set(CG.docs.map(d => pastaDe(d.onde)))].filter(p => enderecos()[p]).map(p => `<p class="dica" style="overflow-wrap:anywhere">Endereço usado no prompt: ${esc(enderecos()[p])} <button class="btn small" data-endereco="${esc(p)}">Trocar</button></p>`).join('')}
     ${prontos().reduce((s, d) => s + d.f.size, 0) > 838860800 ? '<p class="dica"><b>Atenção:</b> o plano gratuito do Supabase guarda 1 GB de arquivos. Lance por partes, usando os filtros.</p>' : ''}
     <p class="dica">Confira cada um com o documento aberto: a leitura automática pode errar. O que ainda faltar vira pendência no site.</p><p class="dica">${listaPronta ? 'Pode fechar e continuar depois: a lista fica guardada neste navegador, neste aparelho, até você lançar, limpar ou sair.' : 'Este navegador não permite guardar a lista: lance antes de fechar a página.'}${toque ? '' : ' Também dá para arrastar mais pastas para cá.'}</p>${vagos ? `<div class="linha" style="margin:0"><label for="cgTodos">Sem pessoa identificada são de</label><select id="cgTodos">${optar([['', '— escolha —'], ...D.pessoas.filter(meu).map(p => [p.id, p.nome])], '')}</select></div>` : ''}</div>` + paginas + (todos.slice(CG.pag * POR_PAG, (CG.pag + 1) * POR_PAG).map(d => cartao(d, indice.get(d))).join('') || vazio('Nenhum documento neste filtro.')) + paginas + fora;
 };
@@ -352,6 +402,9 @@ $('#tela').addEventListener('click', async e => {
   if ('semFaixa' in b.dataset) { CG.de = CG.ate = ''; CG.pag = 0; desenhar(); }
   if ('filtrar' in b.dataset) { CG.filtro = b.dataset.filtrar; CG.pag = 0; desenhar(); }
   if ('pag' in b.dataset) { CG.pag += +b.dataset.pag; desenhar(); scrollTo(0, 0); }
+  if ('prompt' in b.dataset) copiarPrompt(CG.docs[b.dataset.prompt]);
+  if ('md' in b.dataset) carregarMd(CG.docs[b.dataset.md]);
+  if ('endereco' in b.dataset && await pedirEndereco(b.dataset.endereco)) desenhar();
   if ('colar' in b.dataset) abrirColar(CG.docs[b.dataset.colar]);
   if ('olhar' in b.dataset) { const u = URL.createObjectURL(CG.docs[b.dataset.olhar].f); window.open(u, '_blank', 'noopener'); setTimeout(() => URL.revokeObjectURL(u), 60000); }
   if ('lancar' in b.dataset) lancarTudo();
