@@ -87,13 +87,43 @@ function extrair(texto, nome) {
     cpf: /\b\d{3}\.?\d{3}\.?\d{3}-\d{2}\b/.test(texto) };
 }
 
+// ---------- lista guardada neste navegador, para continuar depois de fechar ----------
+// por usuário: "lista" (o que foi lido e preenchido) e "arq|código" (o arquivo); some ao lançar, limpar ou sair
+let bancoLocal = null, listaPronta = false, esperaLista = 0;
+const local = async (modo, f) => {
+  bancoLocal ??= new Promise((r, x) => { const p = indexedDB.open('saude-carga', 1); p.onupgradeneeded = () => p.result.createObjectStore('carga'); p.onsuccess = () => r(p.result); p.onerror = () => x(p.error); });
+  const t = (await bancoLocal).transaction('carga', modo), q = f(t.objectStore('carga')); return new Promise((r, x) => { t.oncomplete = () => r(q?.result); t.onerror = t.onabort = () => x(t.error); });
+};
+const chave = c => `${eu}|${c}`, meusLocais = () => IDBKeyRange.bound(chave(''), chave('\uffff'));
+const avisaLocal = e => { console.warn(e); toast('Não consegui guardar a lista neste navegador. Lance antes de fechar a página.'); };
+async function gravarLista() {
+  clearTimeout(esperaLista); esperaLista = 0; if (!listaPronta) return;
+  try { await local('readwrite', s => s.put({ docs: CG.docs.map(({ f, ...d }) => d), fora: CG.fora }, chave('lista'))); } catch (e) { avisaLocal(e); }
+}
+const guardarLista = () => { if (!esperaLista) esperaLista = setTimeout(gravarLista, 250); };
+const guardarArquivo = d => listaPronta && local('readwrite', s => s.put(d.f, chave('arq|' + d.h)));
+async function limparArquivos() { // tira os arquivos que já saíram da lista
+  if (!listaPronta) return; const usados = new Set(CG.docs.map(d => chave('arq|' + d.h)));
+  try { const ks = await local('readonly', s => s.getAllKeys(meusLocais())); await local('readwrite', s => { ks.forEach(k => { if (k.startsWith(chave('arq|')) && !usados.has(k)) s.delete(k); }); }); } catch (e) { console.warn(e); }
+}
+async function recuperarLista() {
+  try {
+    const g = await local('readonly', s => s.get(chave('lista'))), docs = [];
+    for (const d of g?.docs || []) { const f = jaNoSite(d.h) ? null : await local('readonly', s => s.get(chave('arq|' + d.h))); if (f) docs.push({ ...d, f }); }
+    CG.docs = docs; CG.fora = g?.fora || []; listaPronta = true; await limparArquivos();
+  } catch (e) { console.warn(e); } // navegador sem armazenamento: a carga funciona, só não fica guardada
+}
+const esquecerLista = () => local('readwrite', s => s.delete(meusLocais())).catch(e => console.warn(e));
+const faltaLancar = () => CG.docs.filter(d => d.tipo !== 'Não lançar').length;
+document.addEventListener('visibilitychange', () => { if (document.hidden && esperaLista) gravarLista(); });
+
 // ---------- ler a pasta ----------
 const TIPOS_ARQ = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', heic: 'image/heic' };
 const jaNoSite = h => [...D.receitas, ...D.despesas, ...D.exames].some(r => [r.arquivo, r.comprovante_arquivo].some(a => a?.includes(h)));
 const andar = t => { CG.andando = t; const s = $('#cargaAnda'); if (t && s) s.textContent = t; else if (aba === 'carga') desenhar(); }; // enquanto anda, a tela mostra só o progresso
 const caminho = f => f.caminho || f.webkitRelativePath || f.name;
 async function lerPasta(lista) { // soma ao que já está na lista: dá para escolher várias pastas, uma depois da outra
-  if (CG.andando) return; const antes = CG.docs.length, vistos = new Set(CG.docs.map(d => d.h)), l = [...lista].sort((a, b) => caminho(a).localeCompare(caminho(b))); let i = 0;
+  if (CG.andando) return; navigator.storage?.persist?.().catch(() => {}); let cheio = false; const antes = CG.docs.length, vistos = new Set(CG.docs.map(d => d.h)), l = [...lista].sort((a, b) => caminho(a).localeCompare(caminho(b))); let i = 0;
   for (const f of l) {
     andar(`Lendo ${++i} de ${l.length}`);
     const mime = TIPOS_ARQ[f.name.split('.').pop().toLowerCase()], onde = caminho(f);
@@ -103,11 +133,12 @@ async function lerPasta(lista) { // soma ao que já está na lista: dá para esc
       const h = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await f.arrayBuffer()))].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 40);
       if (vistos.has(h)) { CG.fora.push([onde, 'repetido: já está na lista']); continue; } vistos.add(h); if (jaNoSite(h)) { CG.fora.push([onde, 'já lançado']); continue; }
       let texto = '', leu = ''; if (mime === 'application/pdf') try { texto = await textoPdf(f); if (texto.length < 30) leu = 'PDF digitalizado, sem texto para ler: preencha olhando o documento'; } catch (e) { console.warn(e); leu = e?.name === 'PasswordException' ? 'PDF com senha: não consegui ler' : 'Não consegui ler este PDF'; } else leu = 'Foto: preencha olhando o documento';
-      CG.docs.push({ f: new File([f], f.name, { type: mime }), onde, h, leu, ...extrair(texto, f.name) });
+      CG.docs.push({ f: new File([f], f.name, { type: mime }), onde, h, leu, ...extrair(texto, f.name) }); guardarLista();
+      if (!cheio) try { await guardarArquivo(CG.docs.at(-1)); } catch (e) { cheio = true; avisaLocal(e); }
     } catch (e) { console.warn(e); CG.fora.push([onde, 'não consegui abrir']); }
   }
-  CG.fora = [...new Map(CG.fora.map(x => [x.join('|'), x])).values()];
-  const n = CG.docs.length - antes; andar(''); toast(antes ? `${plural(n, 'documento novo', 'documentos novos')} na lista. Total: ${CG.docs.length}.` : `${plural(n, 'documento para conferir', 'documentos para conferir')}.`);
+  CG.fora = [...new Map(CG.fora.map(x => [x.join('|'), x])).values()]; await gravarLista();
+  const n = CG.docs.length - antes; andar(''); toast(antes ? `${plural(n, 'documento novo', 'documentos novos')} na lista. Total: ${CG.docs.length}.` : `${plural(n, 'documento para conferir', 'documentos para conferir')}.`); if (cheio) avisaLocal('sem espaço');
 }
 async function abrirPastas(entradas) { // pastas arrastadas, com todas as subpastas
   const l = [], abre = async e => {
@@ -156,7 +187,7 @@ TELAS.carga = () => {
   if (!CG.docs.length) return topo + escolha + fora;
   const vagos = CG.docs.some(d => CAMPOS_CARGA[d.tipo] && !d.c.pessoa_id);
   return topo + `<div class="painel"><div class="linha" style="margin:0"><span id="cargaResumo">${resumoCarga()}</span><span class="sp"></span>${campo}<button class="btn" data-pasta-nova>Limpar lista</button><button class="btn" data-pasta>${toque ? 'Adicionar arquivos' : 'Adicionar pasta'}</button><button class="btn primary" data-lancar${prontos().length ? '' : ' disabled'}>Lançar ${prontos().length}</button></div>
-    <p class="dica">Confira cada um com o documento aberto: a leitura automática pode errar. O que ainda faltar vira pendência no site.${toque ? '' : ' Também dá para arrastar mais pastas para cá.'}</p>${vagos ? `<div class="linha" style="margin:0"><label for="cgTodos">Sem pessoa identificada são de</label><select id="cgTodos">${optar([['', '— escolha —'], ...D.pessoas.filter(meu).map(p => [p.id, p.nome])], '')}</select></div>` : ''}</div>` + CG.docs.map(cartao).join('') + fora;
+    <p class="dica">Confira cada um com o documento aberto: a leitura automática pode errar. O que ainda faltar vira pendência no site.</p><p class="dica">${listaPronta ? 'Pode fechar e continuar depois: a lista fica guardada neste navegador, neste aparelho, até você lançar, limpar ou sair.' : 'Este navegador não permite guardar a lista: lance antes de fechar a página.'}${toque ? '' : ' Também dá para arrastar mais pastas para cá.'}</p>${vagos ? `<div class="linha" style="margin:0"><label for="cgTodos">Sem pessoa identificada são de</label><select id="cgTodos">${optar([['', '— escolha —'], ...D.pessoas.filter(meu).map(p => [p.id, p.nome])], '')}</select></div>` : ''}</div>` + CG.docs.map(cartao).join('') + fora;
 };
 
 // ---------- lançar ----------
@@ -175,22 +206,22 @@ async function lancarTudo() {
   const l = prontos(); if (CG.andando || !await confirmar(`Lançar ${plural(l.length, 'documento', 'documentos')}?`, 'Os arquivos serão guardados no site, visíveis só para você. O que faltar aparece como pendência.', 'Lançar')) return;
   let feitos = 0; const falhas = [], prontas = new Set();
   for (const d of l) { andar(`Lançando ${feitos + falhas.length + 1} de ${l.length}`); try { if (!jaNoSite(d.h)) await lancarDoc(d); feitos++; prontas.add(d); } catch (e) { console.error(e); falhas.push(`${d.onde}: ${explicar(e)}`); } }
-  CG.docs = CG.docs.filter(d => !prontas.has(d)); CG.andando = ''; await tentar(carregar); desenhar(); toast(`${plural(feitos, 'lançado', 'lançados')}.${falhas.length ? ` ${plural(falhas.length, 'falhou', 'falharam')}.` : ''}`);
+  CG.docs = CG.docs.filter(d => !prontas.has(d)); CG.andando = ''; await gravarLista(); await limparArquivos(); await tentar(carregar); desenhar(); toast(`${plural(feitos, 'lançado', 'lançados')}.${falhas.length ? ` ${plural(falhas.length, 'falhou', 'falharam')}.` : ''}`);
   if (falhas.length) janela('Não foram lançados', `<ul>${falhas.map(x => `<li>${esc(x)}</li>`).join('')}</ul><p class="dica">Continuam na lista, para tentar de novo.</p>`);
 }
 $('#tela').addEventListener('input', e => { // guarda o que foi digitado e atualiza só o aviso, sem redesenhar a tela
-  const i = e.target.dataset.i; if (aba !== 'carga' || i === undefined || 'tipo' in e.target.dataset) return; const d = CG.docs[i]; d.c[e.target.dataset.k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+  const i = e.target.dataset.i; if (aba !== 'carga' || i === undefined || 'tipo' in e.target.dataset) return; const d = CG.docs[i]; d.c[e.target.dataset.k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; guardarLista();
   $(`[data-faltas="${i}"]`).innerHTML = faltasHtml(d); $('#cargaResumo').innerHTML = resumoCarga(); const b = $('[data-lancar]'); b.textContent = `Lançar ${prontos().length}`; b.disabled = !prontos().length;
 });
 $('#tela').addEventListener('change', e => {
   const x = e.target; if (x.id === 'pasta' && x.files.length) return void lerPasta(x.files);
-  if (x.id === 'cgTodos' && x.value) { CG.docs.forEach(d => { if (!d.c.pessoa_id) d.c.pessoa_id = +x.value; }); return desenhar(); }
-  if ('tipo' in x.dataset && aba === 'carga') { CG.docs[x.dataset.i].tipo = x.value; const y = scrollY; desenhar(); scrollTo(0, y); }
+  if (x.id === 'cgTodos' && x.value) { CG.docs.forEach(d => { if (!d.c.pessoa_id) d.c.pessoa_id = +x.value; }); guardarLista(); return desenhar(); }
+  if ('tipo' in x.dataset && aba === 'carga') { CG.docs[x.dataset.i].tipo = x.value; guardarLista(); const y = scrollY; desenhar(); scrollTo(0, y); }
 });
 $('#tela').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;
   if ('pasta' in b.dataset) $('#pasta').click();
-  if ('pastaNova' in b.dataset && await confirmar('Limpar a lista?', 'O que ainda não foi lançado sai da lista. Os arquivos do computador não mudam.', 'Limpar')) { CG.docs = []; CG.fora = []; desenhar(); }
+  if ('pastaNova' in b.dataset && await confirmar('Limpar a lista?', 'O que ainda não foi lançado sai da lista. Os arquivos do computador não mudam.', 'Limpar')) { CG.docs = []; CG.fora = []; desenhar(); await gravarLista(); await limparArquivos(); }
   if ('olhar' in b.dataset) { const u = URL.createObjectURL(CG.docs[b.dataset.olhar].f); window.open(u, '_blank', 'noopener'); setTimeout(() => URL.revokeObjectURL(u), 60000); }
   if ('lancar' in b.dataset) lancarTudo();
 });

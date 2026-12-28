@@ -338,7 +338,7 @@ function avisoPrazo() {
 const TELAS = {
   inicio() {
     const prox = D.agenda.filter(a => a.situacao === 'Agendado' && new Date(a.inicio) >= new Date(hoje() + 'T00:00') && doQuem(a)), dh = dosesHoje().filter(x => doQuem(x.m)), sd = semDespesa().filter(doQuem), ac = acabando().filter(doQuem), m = hoje().slice(5, 7);
-    return gradeAtalhos() + (D.despesas.some(meu) || D.receitas.some(meu) || D.exames.some(meu) ? '' : '<div class="aviso info">Já tem receitas, notas e exames guardados no computador? <button class="btn small" data-carga>Fazer a carga inicial</button></div>') + convites().map(c => `<div class="aviso info">${esc(c.convidante_nome)} convidou você para vincular as contas. <button class="btn small" data-casal>Ver convite</button></div>`).join('') + avisoPrazo() + avisoCopia()
+    return gradeAtalhos() + (faltaLancar() ? `<div class="aviso">A carga inicial tem ${plural(faltaLancar(), 'documento', 'documentos')} para terminar. <button class="btn small" data-carga>Continuar</button></div>` : D.despesas.some(meu) || D.receitas.some(meu) || D.exames.some(meu) ? '' : '<div class="aviso info">Já tem receitas, notas e exames guardados no computador? <button class="btn small" data-carga>Fazer a carga inicial</button></div>') + convites().map(c => `<div class="aviso info">${esc(c.convidante_nome)} convidou você para vincular as contas. <button class="btn small" data-casal>Ver convite</button></div>`).join('') + avisoPrazo() + avisoCopia()
       + (m === '03' || m === '04' ? '<div class="aviso info">A prestação de contas anual do auxílio-saúde vai de 1º de março a 30 de abril, no Salus.</div>' : '')
       + (criancas().length ? chipsQuem() : '') + `<div class="duas"><div class="painel"><h3>Próximos compromissos</h3>${prox.slice(0, 4).map(itemAgenda).join('') || vazio('Nada marcado.')}<button class="btn small" data-novo="agenda">+ Compromisso</button></div>
       <div class="painel"><h3>Remédios de hoje</h3>${dh.map(itemDose).join('') || vazio('Nenhuma dose para hoje.')}</div></div>`
@@ -528,7 +528,9 @@ async function abrirUsuarios() {
 const TAB = { limites_salus: 'limites' };
 document.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return; const s = b.dataset;
-  if ('sair' in s) return sb.auth.signOut({ scope: 'local' }).then(() => location.reload());
+  if ('sair' in s) return (async () => { // ao sair, nada de saúde fica guardado no aparelho
+    if (faltaLancar() && !await confirmar('Sair e perder a lista?', `A carga inicial tem ${plural(faltaLancar(), 'documento não lançado', 'documentos não lançados')}. Ao sair, a lista é apagada deste aparelho. Para continuar depois, só feche a página.`, 'Sair')) return;
+    listaPronta = false; clearTimeout(esperaLista); if (eu) await esquecerLista(); await sb.auth.signOut({ scope: 'local' }); location.reload(); })();
   if (b.id === 'btnCasal' || 'casal' in s) return abrirCasal(); if (b.id === 'btnUsuarios') return abrirUsuarios();
   if (!b.closest('#telaApp')) return;
   if (s.aba) return ir(s.aba); if ('carga' in s) return ir('carga'); if ('copia' in s) return abrirCopia();
@@ -563,7 +565,7 @@ async function iniciar(session) {
     const u = (await ok(sb.from('usuarios_autorizados').select('*').eq('email', email)))[0]; if (!u) { $('#semEmail').textContent = email; return mostrar('telaSemAcesso'); }
     admin = u.admin; await carregar(); const nome = u.nome || email.split('@')[0];
     if (!D.perfis.some(p => p.id === eu)) { await ok(sb.from('perfis').insert({ nome })); if (!D.pessoas.some(meu)) await ok(sb.from('pessoas').insert({ nome, parentesco: 'Eu' })); await carregar(); }
-    $('#quem').textContent = D.perfis.find(p => p.id === eu)?.nome || nome; $('#btnUsuarios').classList.toggle('hidden', !admin); mostrar('telaApp'); desenhar();
+    $('#quem').textContent = D.perfis.find(p => p.id === eu)?.nome || nome; $('#btnUsuarios').classList.toggle('hidden', !admin); await Promise.race([recuperarLista(), new Promise(r => setTimeout(r, 3000))]); mostrar('telaApp'); desenhar();
     let espera; const rel = () => { clearTimeout(espera); espera = setTimeout(recarrega, 300); }; // vários avisos seguidos viram uma atualização só
     const recarrega = () => { if (!$('dialog[open]') && !CG.andando) tentar(async () => { await carregar(); if (!document.activeElement?.matches('#tela :is(input,textarea,select)')) desenhar(); }); }; // não redesenha enquanto a pessoa digita
     ['agenda', 'casais', 'medicamentos', 'doses'].reduce((c, table) => c.on('postgres_changes', { event: '*', schema: 'public', table }, rel), sb.channel('casal')).subscribe();
