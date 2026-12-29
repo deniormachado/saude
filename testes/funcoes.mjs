@@ -32,6 +32,7 @@ t('glicada em frase', le('Método: x\n 6,0 %\nEsse valor de hemoglobina glicada 
 t('nomes quebrados', le('BILIRRUBINAS, soro\nTOTAL 0,74 mg/dL\nDIRETA 0,19 mg/dL\nCONCENTRAÇÃO DE HEMOGLOBINA\nCORPUSCULAR MÉDIA 33,4 g/dL'), 'Bilirrubina total; 0,74; mg/dL\nBilirrubina direta; 0,19; mg/dL\nCHCM; 33,4; g/dL');
 t('nomes curtos', [le('TOTAL DE PLAQUETAS 291.000 /mm3\nVOLUME ERITROCITÁRIO (RDW) 12,9 %\nVOLUME CORPUSCULAR MÉDIO 84,3 fL'), F.limparRes('HEMOGLOBINA CORPUSCULAR MÉDIA; 29; pg')], ['Plaquetas; 291000; /mm3\nRDW; 12,9; %\nVCM; 84,3; fL', 'HCM; 29; pg']);
 t('tipo do anexo', ['Ato 004 2022', 'MANUAL PLANOS PRIVADOS', 'IRPF Pendências', 'carteira_SUS', 'guia autorização', 'Contrato saúde', 'Atestado médico', 'Cotovelo 3D 2', 'Tabela alimentar', 'certidão de casamento', 'Fotografia', null].map(itens => F.grupoAnexo({ itens })), ['normas', 'normas', 'imposto', 'carteiras', 'plano', 'plano', 'clinicos', 'clinicos', 'alimentacao', 'pessoais', 'outros', 'outros']);
+t('tipo escolhido à mão vale mais', F.grupoAnexo({ itens: 'Ato 004 2022', grupo: 'plano' }), 'plano');
 t('mesma unidade', [['/mm3', '/mm³'], ['milhões/mm3', 'milhões/mm³'], ['/mm³', '/μL'], ['/mm3', '/µL'], ['mcg/dL', 'µg/dL'], ['mL/min/1,73m2', 'ml/min/1,73m²']].filter(([a, b]) => F.unid(a) !== F.unid(b)), []);
 t('unidades diferentes', [['mg/dL', 'g/dL'], ['/mm³', 'milhões/mm³'], ['mUI/L', 'UI/L'], ['mg/dL', 'mcg/dL'], ['mg/dL', 'mg/L']].filter(([a, b]) => F.unid(a) === F.unid(b)), []);
 t('lista guardada', F.limparRes('Glicose; 92; mg/dL\nque; 5,7; %\nde; 126; mg/dL'), 'Glicose; 92; mg/dL');

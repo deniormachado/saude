@@ -69,6 +69,12 @@ const atualizar = async () => { await carregar(); desenhar(); };
 // ---------- formulários ----------
 const VIS = { c: 'visibilidade', r: 'Quem pode ver', t: 'vis' }, PES = { c: 'pessoa_id', r: 'Para quem', t: 'pessoa' }, OBS = { c: 'observacoes', r: 'Observações', t: 'area' };
 const naoAnexo = v => v.tipo !== 'Anexo'; // anexo: só guardar, sem dados de receita
+// tipo do anexo: o escolhido à mão ou, sem escolha, o primeiro que combinar com a descrição
+const GRUPOS_ANEXO = [['normas', 'Normas e manuais', /\bato \d|resolucao|portaria|instrucao normativa|\bmanual|cartilha/], ['imposto', 'Imposto e renda', /\birpf\b|imposto|contra ?cheque|\bccheque|informe de rendimento|despesas medicas/],
+  ['carteiras', 'Carteiras e vacinas', /carteira|vacina|tipo sanguineo|cartao/], ['plano', 'Plano e reembolso', /contrato|\bplano|\bpas\b|\bguia\b|autorizacao|reembolso|ipergs|unimed/],
+  ['clinicos', 'Laudos, atestados e exames', /atestado|laudo|exame|ecografia|ultrassom|tomografia|ressonancia|raio ?x|\b3d\b|weinmann|laborat/], ['alimentacao', 'Alimentação', /dieta|nutri|alime|cardapio|receitas funcionais/],
+  ['pessoais', 'Documentos pessoais', /certidao|identidade|\brg\b|\bcpf\b|\bcnh\b|passaporte|procuracao/], ['outros', 'Outros', /^/]];
+const grupoAnexo = r => { if (r.grupo) return r.grupo; const t = norm(r.itens).replace(/[^a-z0-9]+/g, ' '); return GRUPOS_ANEXO.find(g => g[2].test(t))[0]; };
 const direta = v => ['Consulta médica', 'Psicoterapia'].includes(v.categoria), copart = v => v.categoria === 'Coparticipação';
 const ENT = {
   pessoas: { nome: 'ficha', campos: [
@@ -93,7 +99,7 @@ const ENT = {
     { c: 'tipo', r: 'O que foi medido', t: 'sel', op: ['Pressão', 'Glicose', 'Peso', 'Temperatura', 'Batimentos', 'Saturação'] }, PES,
     { c: 'valor', r: 'Valor (na pressão, a máxima)', t: 'num', req: 1 }, { c: 'valor2', r: 'Mínima', t: 'num', req: 1, se: v => v.tipo === 'Pressão' }, { c: 'medido_em', r: 'Quando', t: 'dh', req: 1 }, OBS, VIS] },
   receitas: { nome: 'receita', view: 'receitas_conferidas', campos: [
-    { c: 'tipo', r: 'Documento', t: 'sel', op: ['Receita', 'Laudo', 'Requisição', ['Anexo', 'Anexo (qualquer documento)']] }, PES, { c: 'data_emissao', r: 'Data de emissão', t: 'date' }, { c: 'profissional', r: 'Profissional', se: naoAnexo },
+    { c: 'tipo', r: 'Documento', t: 'sel', op: ['Receita', 'Laudo', 'Requisição', ['Anexo', 'Anexo (qualquer documento)']] }, { c: 'grupo', r: 'Tipo do anexo', t: 'sel', op: [['', 'Pela descrição'], ...GRUPOS_ANEXO.map(g => [g[0], g[1]])], se: v => !naoAnexo(v) }, PES, { c: 'data_emissao', r: 'Data de emissão', t: 'date' }, { c: 'profissional', r: 'Profissional', se: naoAnexo },
     { c: 'registro', r: 'CRM ou CRO', se: naoAnexo }, { c: 'itens', r: 'O que foi prescrito, ou descrição do anexo', t: 'area', ph: 'Remédios, vacina, exame ou procedimento' }, { c: 'arquivo', r: 'Foto ou PDF', t: 'file' },
     { s: 'Conferir no documento', sc: '_conferir', se: naoAnexo }, { c: 'em_nome_ok', r: 'Está em nome do paciente', t: 'check', se: naoAnexo }, { c: 'legivel_ok', r: 'Data e nomes estão legíveis', t: 'check', se: naoAnexo },
     { c: 'uso_continuo', r: 'Indica expressamente uso contínuo ou por tempo indeterminado (vale 12 meses)', t: 'check', se: naoAnexo }, OBS, VIS] },
@@ -358,12 +364,6 @@ function listaReceitas(l, nada) {
   return `<div class="painel">${l.map(r => `<div class="item"><div class="c"><button class="abre" data-abrir="receitas:${r.id}">${esc(r.itens || r.tipo)}</button> ${tagVis(r)} ${r.pendencias.length || !naoAnexo(r) ? '' : '<span class="tag ok">Completa</span>'}<small>${esc(r.tipo)} de ${fmtData(r.data_emissao) || 'data não informada'}${r.profissional ? ' · ' + esc(r.profissional) : ''}${quem(r) ? ' · ' + esc(quem(r)) : ''}</small>
       ${r.valida_ate ? `<span class="tag ${r.valida_ate < hoje() ? '' : r.uso_continuo && diasAte(r.valida_ate) <= 30 ? 'warn' : 'info'}">${r.valida_ate < hoje() ? 'Não serve mais para novas compras' : 'Compre remédios até ' + fmtData(r.valida_ate)}</span>` : ''}${pd(r)}</div>${meu(r) ? `<div class="a">${ver(r.arquivo, 'Ver documento')}${editar('receitas', r)}</div>` : ''}</div>`).join('') || vazio(nada)}</div>`;
 }
-// tipo do anexo, tirado da descrição; vale o primeiro que combinar
-const GRUPOS_ANEXO = [['normas', 'Normas e manuais', /\bato \d|resolucao|portaria|instrucao normativa|\bmanual|cartilha/], ['imposto', 'Imposto e renda', /\birpf\b|imposto|contra ?cheque|\bccheque|informe de rendimento|despesas medicas/],
-  ['carteiras', 'Carteiras e vacinas', /carteira|vacina|tipo sanguineo|cartao/], ['plano', 'Plano e reembolso', /contrato|\bplano|\bpas\b|\bguia\b|autorizacao|reembolso|ipergs|unimed/],
-  ['clinicos', 'Laudos, atestados e exames', /atestado|laudo|exame|ecografia|ultrassom|tomografia|ressonancia|raio ?x|\b3d\b|weinmann|laborat/], ['alimentacao', 'Alimentação', /dieta|nutri|alime|cardapio|receitas funcionais/],
-  ['pessoais', 'Documentos pessoais', /certidao|identidade|\brg\b|\bcpf\b|\bcnh\b|passaporte|procuracao/], ['outros', 'Outros', /^/]];
-const grupoAnexo = r => { const t = norm(r.itens).replace(/[^a-z0-9]+/g, ' '); return GRUPOS_ANEXO.find(g => g[2].test(t))[0]; };
 const TELAS = {
   inicio() {
     const prox = D.agenda.filter(a => a.situacao === 'Agendado' && new Date(a.inicio) >= new Date(hoje() + 'T00:00') && doQuem(a)), dh = dosesHoje().filter(x => doQuem(x.m)), sd = semDespesa().filter(doQuem), ac = acabando().filter(doQuem), m = hoje().slice(5, 7);
