@@ -74,6 +74,7 @@ const GRUPOS_ANEXO = [['normas', 'Normas e manuais', /\bato \d|resolucao|portari
   ['carteiras', 'Carteiras e vacinas', /carteira|vacina|tipo sanguineo|cartao/], ['plano', 'Plano e reembolso', /contrato|\bplano|\bpas\b|\bguia\b|autorizacao|reembolso|ipergs|unimed/],
   ['clinicos', 'Laudos, atestados e exames', /atestado|laudo|exame|ecografia|ultrassom|tomografia|ressonancia|raio ?x|\b3d\b|weinmann|laborat/], ['alimentacao', 'Alimentação', /dieta|nutri|alime|cardapio|receitas funcionais/],
   ['pessoais', 'Documentos pessoais', /certidao|identidade|\brg\b|\bcpf\b|\bcnh\b|passaporte|procuracao/], ['outros', 'Outros', /^/]];
+const OPC_GRUPO = [['', 'Pela descrição'], ...GRUPOS_ANEXO.map(g => [g[0], g[1]])];
 const grupoAnexo = r => { if (r.grupo) return r.grupo; const t = norm(r.itens).replace(/[^a-z0-9]+/g, ' '); return GRUPOS_ANEXO.find(g => g[2].test(t))[0]; };
 const direta = v => ['Consulta médica', 'Psicoterapia'].includes(v.categoria), copart = v => v.categoria === 'Coparticipação';
 const ENT = {
@@ -99,7 +100,7 @@ const ENT = {
     { c: 'tipo', r: 'O que foi medido', t: 'sel', op: ['Pressão', 'Glicose', 'Peso', 'Temperatura', 'Batimentos', 'Saturação'] }, PES,
     { c: 'valor', r: 'Valor (na pressão, a máxima)', t: 'num', req: 1 }, { c: 'valor2', r: 'Mínima', t: 'num', req: 1, se: v => v.tipo === 'Pressão' }, { c: 'medido_em', r: 'Quando', t: 'dh', req: 1 }, OBS, VIS] },
   receitas: { nome: 'receita', view: 'receitas_conferidas', campos: [
-    { c: 'tipo', r: 'Documento', t: 'sel', op: ['Receita', 'Laudo', 'Requisição', ['Anexo', 'Anexo (qualquer documento)']] }, { c: 'grupo', r: 'Tipo do anexo', t: 'sel', op: [['', 'Pela descrição'], ...GRUPOS_ANEXO.map(g => [g[0], g[1]])], se: v => !naoAnexo(v) }, PES, { c: 'data_emissao', r: 'Data de emissão', t: 'date' }, { c: 'profissional', r: 'Profissional', se: naoAnexo },
+    { c: 'tipo', r: 'Documento', t: 'sel', op: ['Receita', 'Laudo', 'Requisição', ['Anexo', 'Anexo (qualquer documento)']] }, { c: 'grupo', r: 'Tipo do anexo', t: 'sel', op: OPC_GRUPO, se: v => !naoAnexo(v) }, PES, { c: 'data_emissao', r: 'Data de emissão', t: 'date' }, { c: 'profissional', r: 'Profissional', se: naoAnexo },
     { c: 'registro', r: 'CRM ou CRO', se: naoAnexo }, { c: 'itens', r: 'O que foi prescrito, ou descrição do anexo', t: 'area', ph: 'Remédios, vacina, exame ou procedimento' }, { c: 'arquivo', r: 'Foto ou PDF', t: 'file' },
     { s: 'Conferir no documento', sc: '_conferir', se: naoAnexo }, { c: 'em_nome_ok', r: 'Está em nome do paciente', t: 'check', se: naoAnexo }, { c: 'legivel_ok', r: 'Data e nomes estão legíveis', t: 'check', se: naoAnexo },
     { c: 'uso_continuo', r: 'Indica expressamente uso contínuo ou por tempo indeterminado (vale 12 meses)', t: 'check', se: naoAnexo }, OBS, VIS] },
