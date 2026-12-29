@@ -364,18 +364,20 @@ const CAMPOS_CARGA = {
   Receita: [['data', 'Data de emissão', 'date'], ['profissional', 'Profissional'], ['registro', 'CRM ou CRO'], ['itens', 'O que foi prescrito', 'area'], ['uso_continuo', 'Indica uso contínuo', 'check']],
   Exame: [['titulo', 'Nome'], ['tipo_exame', 'Tipo', ['Laboratorial', 'Imagem', 'Outro']], ['data', 'Data da coleta ou do exame', 'date'], ['laboratorio', 'Laboratório ou clínica'], ['_res', 'Resultados: nome; valor; unidade; referência', 'area']],
 };
+CAMPOS_CARGA.Anexo = [['data', 'Data', 'date'], ['descricao', 'Descrição']];
 CAMPOS_CARGA.Laudo = CAMPOS_CARGA['Requisição'] = CAMPOS_CARGA.Receita;
 function conferir(d) { // [impede lançar, só avisa]
   const c = d.c, T = [], A = [], s = (v, m, l = A) => { if (!String(v ?? '').trim()) l.push(m); }; if (!d.tipo) return [['Diga o que é este documento'], A]; if (d.tipo === 'Não lançar') return [T, A];
   s(c.pessoa_id, 'Falta para quem é', d.tipo === 'Exame' ? T : A);
   if (c.data && (d.dataDe === 'texto' || d.dataDe === 'nome')) A.push(d.dataDe === 'nome' ? 'Data tirada do nome do arquivo: confira' : 'Data achada sem dizer do que é: confira'); if (d.img && c.valor && d.tipo === 'Despesa') A.push('Valor lido da imagem: confira');
+  if (d.tipo === 'Anexo') { s(c.descricao, 'Falta a descrição', T); return [T, A]; }
   if (d.tipo === 'Despesa') { s(c.categoria, 'Escolha o tipo de despesa', T); s(c.descricao, 'Falta a descrição', T); const v = lerNum(c.valor); if (Number.isNaN(v) || v <= 0 && v !== null) T.push('Valor inválido'); s(c.comprovante_tipo, 'Falta dizer qual é o documento'); s(c.data, 'Falta a data'); s(c.valor, 'Falta o valor'); s(c.fornecedor, 'Falta quem emitiu'); if (c.comprovante_tipo !== 'Boleto ou extrato') { s(c.comprovante_numero, 'Falta o número'); if (!d.leu && !d.cpf) A.push('Não achei CPF no documento: o Salus exige'); }
     if (c.data && hoje() > `${+c.data.slice(0, 4) + 1}-01-31`) A.push('Prazo do Salus já encerrado para esta data'); if (c.comprovante_numero && D.despesas.some(x => meu(x) && x.comprovante_numero === c.comprovante_numero && Number(x.valor) === v)) A.push('Parece já lançada: há despesa com o mesmo número e valor'); }
   else if (d.tipo === 'Exame') { s(c.titulo, 'Falta o nome', T); s(c.data, 'Falta a data', T); try { if (!lerResultados(c._res).length) A.push('Sem resultados: não entra no histórico'); } catch (e) { T.push(e.message); } }
   else { s(c.data, 'Falta a data de emissão'); s(c.profissional, 'Falta o profissional'); s(c.registro, 'Falta o CRM ou CRO'); s(c.itens, 'Falta o que foi prescrito'); }
   return [T, A];
 }
-const FILTROS = [['todos', 'Todos', () => true], ['sangue', 'Exames de sangue', d => d.tipo === 'Exame' && d.sangue], ['exames', 'Outros exames', d => d.tipo === 'Exame' && !d.sangue], ['receitas', 'Receitas e laudos', d => ['Receita', 'Requisição', 'Laudo'].includes(d.tipo)], ['notas', 'Notas e recibos', d => d.tipo === 'Despesa'],
+const FILTROS = [['todos', 'Todos', () => true], ['sangue', 'Exames de sangue', d => d.tipo === 'Exame' && d.sangue], ['exames', 'Outros exames', d => d.tipo === 'Exame' && !d.sangue], ['receitas', 'Receitas e laudos', d => ['Receita', 'Requisição', 'Laudo'].includes(d.tipo)], ['notas', 'Notas e recibos', d => d.tipo === 'Despesa'], ['anexos', 'Anexos vários', d => d.tipo === 'Anexo'],
   ['semdata', 'Sem data', d => !!CAMPOS_CARGA[d.tipo] && !d.c.data], ['datadup', 'Data a confirmar', d => !!CAMPOS_CARGA[d.tipo] && !!d.c.data && ['texto', 'nome'].includes(d.dataDe)], ['nao', 'Não identificados', d => !d.tipo], ['copias', 'Cópias', d => !!d.copia], ['desp', 'Desprezados', d => !!d.desp]];
 const naFaixa = d => !CG.de && !CG.ate || !!d.c.data && (!CG.de || d.c.data >= CG.de) && (!CG.ate || d.c.data <= CG.ate); // com faixa escolhida, documento sem data fica de fora
 const noFiltro = (k, f) => d => f(d) && (k === 'desp' || !d.desp) && naFaixa(d); // desprezado só aparece no filtro dele
@@ -384,7 +386,7 @@ const tamanho = l => { const m = l.reduce((s, d) => s + d.f.size, 0) / 1048576; 
 const prontos = () => filtrados().filter(d => d.tipo && d.tipo !== 'Não lançar' && !conferir(d)[0].length);
 const faltasHtml = d => { const [t, a] = conferir(d); return (t.length ? `<ul class="pend">${t.map(x => `<li><b>${esc(x)}</b> (obrigatório para lançar)</li>`).join('')}</ul>` : '') + (a.length ? `<ul class="pend">${a.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '') + (!t.length && !a.length && d.tipo !== 'Não lançar' ? '<span class="tag ok">Dados completos</span>' : ''); };
 const resumoCarga = () => { const l = filtrados(), n = prontos(), f = l.filter(d => d.tipo !== 'Não lançar' && conferir(d).flat().length).length; return `<b>${plural(l.length, 'documento', 'documentos')}</b>${CG.filtro === 'todos' ? '' : ` de ${CG.docs.filter(d => CG.filtro === 'desp' || !d.desp).length}`} · ${n.length} ${n.length === 1 ? 'pode ser lançado' : 'podem ser lançados'}${n.length ? ` (${tamanho(n)})` : ''} · ${f} com algo a completar ou conferir`; };
-const POR_PAG = 25, OPC_TIPO = [['', 'O que é?'], ['Sangue', 'Exame de sangue'], ['Exame', 'Outro exame'], ['Despesa', 'Nota ou recibo'], 'Receita', 'Requisição', 'Laudo', 'Não lançar'];
+const POR_PAG = 25, OPC_TIPO = [['', 'O que é?'], ['Sangue', 'Exame de sangue'], ['Exame', 'Outro exame'], ['Despesa', 'Nota ou recibo'], 'Receita', 'Requisição', 'Laudo', ['Anexo', 'Anexos vários'], 'Não lançar'];
 function cartao(d, i) {
   const campo = ([k, r, t]) => { const id = `cg${i}_${k}`, a = `id="${id}" data-i="${i}" data-k="${k}"`, v = d.c[k];
     if (t === 'check') return `<div class="f check full"><input type="checkbox" ${a}${v ? ' checked' : ''}><label for="${id}">${r}</label></div>`;
@@ -421,6 +423,7 @@ async function lancarDoc(d) {
     if (d.tipo === 'Despesa') await ok(sb.from('despesas').insert({ pessoa_id, categoria: c.categoria, descricao: n(c.descricao), fornecedor: n(c.fornecedor), data_despesa: n(c.data), valor: lerNum(c.valor), comprovante_tipo: n(c.comprovante_tipo), comprovante_numero: n(c.comprovante_numero), comprovante_arquivo: p }).select().single());
     else if (d.tipo === 'Exame') { const rs = lerResultados(c._res), e = await ok(sb.from('exames').insert({ pessoa_id, titulo: n(c.titulo), tipo: c.tipo_exame || 'Outro', data: c.data, laboratorio: n(c.laboratorio), arquivo: p }).select().single());
       if (rs.length) try { await ok(sb.from('exame_resultados').insert(rs.map(r => ({ ...r, exame_id: e.id })))); } catch (x) { await sb.from('exames').delete().eq('id', e.id); throw x; } }
+    else if (d.tipo === 'Anexo') await ok(sb.from('receitas').insert({ pessoa_id, tipo: 'Anexo', data_emissao: n(c.data), itens: n(c.descricao), arquivo: p }).select().single());
     else await ok(sb.from('receitas').insert({ pessoa_id, tipo: d.tipo, data_emissao: n(c.data), profissional: n(c.profissional), registro: n(c.registro), itens: n(c.itens), uso_continuo: !!c.uso_continuo, arquivo: p }).select().single());
   } catch (e) { await st.remove([p]); throw e; }
 }

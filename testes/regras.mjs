@@ -109,6 +109,9 @@ t('incompleta é aceita e marcada', (await um(ANA, 'select pendencias from despe
 await q(ANA, `insert into despesas(categoria,descricao,visibilidade,pessoa_id,receita_id) values('Medicamento','compart','casal',$1,$2)`, [pa, r1]);
 const dv = await q(BETO, 'select * from despesas_conferidas');
 t('par vê despesa compartilhada, sem a receita privada', dv.length === 1 && dv[0].avisos.some(a => /não foi compartilhada/.test(a)), dv);
+{ const v = async id => um(ANA, 'select pendencias, valida_ate from receitas_conferidas where id=$1', [id]), nu = { tipo: 'Anexo', pessoa_id: null, data_emissao: null, profissional: null, registro: null, em_nome_ok: false, legivel_ok: false };
+  const a = await rec(nu), b = await rec({ ...nu, arquivo: null }), c = await rec({ tipo: 'Anexo' }); t('anexo não cobra dados de receita', (await v(a)).pendencias.length === 0); t('anexo sem arquivo é pendência', (await v(b)).pendencias.length === 1); t('anexo não tem validade', (await v(c)).valida_ate === null);
+  so('anexo não vale como receita da despesa', await desp({ receita_id: c }), /anexo/); await erro('tipo desconhecido recusado', rec({ tipo: 'Outro' }), /check/); t('outro usuário não vê o anexo', (await q(BETO, 'select 1 from receitas where id=$1', [a])).length === 0); }
 t('receita privada não vaza', (await q(BETO, 'select * from receitas_conferidas')).length === 0);
 await q(ANA, `insert into storage.objects(bucket_id,name) values('documentos',$1)`, [ANA + '/n.pdf']);
 t('par não abre arquivos', (await q(BETO, 'select * from storage.objects')).length === 0);

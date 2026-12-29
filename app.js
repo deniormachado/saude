@@ -68,6 +68,7 @@ const atualizar = async () => { await carregar(); desenhar(); };
 
 // ---------- formulários ----------
 const VIS = { c: 'visibilidade', r: 'Quem pode ver', t: 'vis' }, PES = { c: 'pessoa_id', r: 'Para quem', t: 'pessoa' }, OBS = { c: 'observacoes', r: 'Observações', t: 'area' };
+const naoAnexo = v => v.tipo !== 'Anexo'; // anexo: só guardar, sem dados de receita
 const direta = v => ['Consulta médica', 'Psicoterapia'].includes(v.categoria), copart = v => v.categoria === 'Coparticipação';
 const ENT = {
   pessoas: { nome: 'ficha', campos: [
@@ -92,10 +93,10 @@ const ENT = {
     { c: 'tipo', r: 'O que foi medido', t: 'sel', op: ['Pressão', 'Glicose', 'Peso', 'Temperatura', 'Batimentos', 'Saturação'] }, PES,
     { c: 'valor', r: 'Valor (na pressão, a máxima)', t: 'num', req: 1 }, { c: 'valor2', r: 'Mínima', t: 'num', req: 1, se: v => v.tipo === 'Pressão' }, { c: 'medido_em', r: 'Quando', t: 'dh', req: 1 }, OBS, VIS] },
   receitas: { nome: 'receita', view: 'receitas_conferidas', campos: [
-    { c: 'tipo', r: 'Documento', t: 'sel', op: ['Receita', 'Laudo', 'Requisição'] }, PES, { c: 'data_emissao', r: 'Data de emissão', t: 'date' }, { c: 'profissional', r: 'Profissional' },
-    { c: 'registro', r: 'CRM ou CRO' }, { c: 'itens', r: 'O que foi prescrito', t: 'area', ph: 'Remédios, vacina, exame ou procedimento' }, { c: 'arquivo', r: 'Foto ou PDF', t: 'file' },
-    { s: 'Conferir no documento' }, { c: 'em_nome_ok', r: 'Está em nome do paciente', t: 'check' }, { c: 'legivel_ok', r: 'Data e nomes estão legíveis', t: 'check' },
-    { c: 'uso_continuo', r: 'Indica expressamente uso contínuo ou por tempo indeterminado (vale 12 meses)', t: 'check' }, OBS, VIS] },
+    { c: 'tipo', r: 'Documento', t: 'sel', op: ['Receita', 'Laudo', 'Requisição', ['Anexo', 'Anexo (outro documento)']] }, PES, { c: 'data_emissao', r: 'Data de emissão', t: 'date' }, { c: 'profissional', r: 'Profissional', se: naoAnexo },
+    { c: 'registro', r: 'CRM ou CRO', se: naoAnexo }, { c: 'itens', r: 'O que foi prescrito, ou descrição do anexo', t: 'area', ph: 'Remédios, vacina, exame ou procedimento' }, { c: 'arquivo', r: 'Foto ou PDF', t: 'file' },
+    { s: 'Conferir no documento', sc: '_conferir', se: naoAnexo }, { c: 'em_nome_ok', r: 'Está em nome do paciente', t: 'check', se: naoAnexo }, { c: 'legivel_ok', r: 'Data e nomes estão legíveis', t: 'check', se: naoAnexo },
+    { c: 'uso_continuo', r: 'Indica expressamente uso contínuo ou por tempo indeterminado (vale 12 meses)', t: 'check', se: naoAnexo }, OBS, VIS] },
   despesas: { nome: 'despesa', view: 'despesas_conferidas', campos: [
     { c: 'categoria', r: 'Tipo de despesa', t: 'sel', op: ['Medicamento', 'Vacina', 'Consulta médica', 'Psicoterapia', 'Exame laboratorial', 'Procedimento ambulatorial', 'Serviço hospitalar', 'Coparticipação'] }, PES,
     { c: 'descricao', r: 'Descrição', req: 1, cheio: 1 }, { c: 'receita_id', r: 'Receita ou requisição', t: 'receita', cheio: 1, se: v => !direta(v) && !copart(v) },
@@ -117,7 +118,7 @@ const ENT = {
 };
 const optar = (op, v) => op.map(o => { const [k, r] = Array.isArray(o) ? o : [o, o || '—']; return `<option value="${esc(k)}"${String(v ?? '') === String(k) ? ' selected' : ''}>${esc(r)}</option>`; }).join('');
 const rotReceita = r => `${r.tipo} de ${fmtData(r.data_emissao) || 'sem data'} · ${quem(r) || 'sem pessoa'} · ${(r.itens || r.profissional || '').slice(0, 50)}`;
-const opReceitas = v => optar([['', '— escolha —'], ...D.receitas.filter(meu).map(r => [r.id, rotReceita(r)])], v);
+const opReceitas = v => optar([['', '— escolha —'], ...D.receitas.filter(r => meu(r) && (naoAnexo(r) || r.id === Number(v))).map(r => [r.id, rotReceita(r)])], v);
 
 function abrirForm(ent, reg = null, preset = {}, aoSalvar) {
   const E = ENT[ent], dono = !reg || meu(reg), cuida = dono || (CUIDA.includes(ent) && cuido(reg)), pode = cuida || ent === 'agenda';
@@ -125,7 +126,7 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar) {
   if (ent === 'exames' && reg) v0._res = D.resultados.filter(r => r.exame_id === reg.id).sort((a, b) => a.id - b.id).map(linhaRes).join('\n');
   const dlg = document.createElement('dialog'), id = 'f' + Math.random().toString(36).slice(2, 7);
   const campo = k => {
-    if (k.s) return `<div class="sec">${k.s}</div>`;
+    if (k.s) return `<div class="sec"${k.sc ? ` data-c="${k.sc}"` : ''}>${k.s}</div>`;
     if (!dono && ['pessoa_id', 'visibilidade'].includes(k.c)) return '';
     if (k.t === 'vis' && !casal() && v0.visibilidade !== 'casal') return '';
     const i = `${id}_${k.c}`, a = `id="${i}" name="${k.c}"${k.ph ? ` placeholder="${esc(k.ph)}"` : ''}`, v = v0[k.c] ?? (reg ? '' : k.pad ?? '');
@@ -160,7 +161,7 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar) {
   if (!pode) $$('input,select,textarea', form).forEach(x => x.disabled = true);
   const ler = () => Object.fromEntries(new FormData(form));
   const segue = v => SEGUE.includes(ent) && junta(pessoa(+v.pessoa_id)); // da criança compartilhada não se escolhe quem vê: é sempre dos dois
-  const visiveis = () => { const v = ler(); E.campos.forEach(k => k.se && $(`[data-c="${k.c}"]`, form)?.classList.toggle('hidden', !k.se(v))); $('[data-c="visibilidade"]', form)?.classList.toggle('hidden', segue(v)); };
+  const visiveis = () => { const v = ler(); E.campos.forEach(k => k.se && $(`[data-c="${k.c || k.sc}"]`, form)?.classList.toggle('hidden', !k.se(v))); $('[data-c="visibilidade"]', form)?.classList.toggle('hidden', segue(v)); };
   visiveis(); form.addEventListener('change', visiveis);
   let sujo = false; form.addEventListener('input', () => sujo = true);
   $$('input[type=file]', form).forEach(inp => inp.onchange = async () => { // a foto da câmera vai para o campo do arquivo, já reduzida
@@ -288,6 +289,7 @@ const chipsQuem = () => { const l = listaQuem(); return l.length > 1 ? chips(l, 
 const doQuem = r => !V.quem || (V.quem === 'eu' ? meu(r) && !crianca(r) : V.quem === 'par' ? !meu(r) && !crianca(r) : r.pessoa_id === +V.quem);
 function ir(a, v = {}) { aba = a; Object.assign(V, v); desenhar(); scrollTo(0, 0); }
 function novo(ent) {
+  if (ent === 'anexo') return abrirForm('receitas', null, { tipo: 'Anexo', pessoa_id: D.pessoas.find(meu)?.id });
   if (ent === 'crianca') return abrirForm('pessoas', null, { parentesco: 'Filho(a)', crianca: true, visibilidade: casal() ? 'casal' : 'eu' });
   const p = {}; let dela = null; const da = id => { const x = pessoa(+id); if (!x) return; if (meu(x) || (x.crianca && CUIDA.includes(ent))) { p.pessoa_id = +id; dela = null; } else { p.pessoa_id = null; dela = x.crianca ? x : null; } }; // em branco: melhor escolher que gravar na pessoa errada
   if (ent !== 'pessoas' && aba !== 'ressarcimento') da(V.quem);
@@ -382,11 +384,11 @@ const TELAS = {
       <div class="painel"><h3>Último valor de cada resultado</h3><div class="rolagem"><table><thead><tr><th>Resultado</th><th class="n">Último</th><th>Data</th><th>Referência</th></tr></thead><tbody>${nomes.map(n => { const x = h.get(n), p = x.pontos.at(-1); return `<tr><td><button class="abre" data-exame="${esc(n)}">${esc(x.nome)}</button></td><td class="n${foraRef(p) ? ' fora' : ''}">${esc(mostraValor(p))} ${esc(p.unidade || '')} ${seta(p)}</td><td>${fmtData(p.data)}</td><td>${esc(refTexto(p))}</td></tr>`; }).join('')}</tbody></table></div></div>`;
   },
   ressarcimento() {
-    const topo = `<div class="linha"><h2>Ressarcimento Salus</h2><span class="sp"></span><button class="btn" data-carga>Conferir pasta</button>${V.sub === 'receitas' ? '<button class="btn primary" data-novo="receitas">+ Receita</button>' : V.sub === 'resumo' ? '<button class="btn primary" data-novo="limites_salus">+ Limite mensal</button>' : '<button class="btn primary" data-novo="despesas">+ Despesa</button>'}</div>${chips([['despesas', 'Despesas'], ['receitas', 'Receitas'], ['resumo', 'Resumo do ano'], ['salus', 'Conferir com o Salus']], V.sub, 'sub')}`;
+    const topo = `<div class="linha"><h2>Ressarcimento Salus</h2><span class="sp"></span><button class="btn" data-carga>Conferir pasta</button>${V.sub === 'receitas' ? '<button class="btn primary" data-novo="receitas">+ Receita</button>' : V.sub === 'anexos' ? '<button class="btn primary" data-novo="anexo">+ Anexo</button>' : V.sub === 'resumo' ? '<button class="btn primary" data-novo="limites_salus">+ Limite mensal</button>' : '<button class="btn primary" data-novo="despesas">+ Despesa</button>'}</div>${chips([['despesas', 'Despesas'], ['receitas', 'Receitas'], ['anexos', 'Anexos'], ['resumo', 'Resumo do ano'], ['salus', 'Conferir com o Salus']], V.sub, 'sub')}`;
     if (V.sub === 'salus') return topo + telaSalus();
     const pd = r => r.pendencias.length || r.avisos?.length ? `<details class="pd"><summary>${r.pendencias.length ? plural(r.pendencias.length, 'pendência', 'pendências') : 'Aviso'}</summary>${listaPend(r)}</details>` : '';
-    if (V.sub === 'receitas') return topo + `<div class="painel">${D.receitas.map(r => `<div class="item"><div class="c"><button class="abre" data-abrir="receitas:${r.id}">${esc(r.itens || r.tipo)}</button> ${tagVis(r)} ${r.pendencias.length ? '' : '<span class="tag ok">Completa</span>'}<small>${esc(r.tipo)} de ${fmtData(r.data_emissao) || 'data não informada'}${r.profissional ? ' · ' + esc(r.profissional) : ''}${quem(r) ? ' · ' + esc(quem(r)) : ''}</small>
-      ${r.valida_ate ? `<span class="tag ${r.valida_ate < hoje() ? '' : r.uso_continuo && diasAte(r.valida_ate) <= 30 ? 'warn' : 'info'}">${r.valida_ate < hoje() ? 'Não serve mais para novas compras' : 'Compre remédios até ' + fmtData(r.valida_ate)}</span>` : ''}${pd(r)}</div>${meu(r) && r.arquivo ? `<div class="a"><button class="btn small" data-ver="${esc(r.arquivo)}">Abrir arquivo</button></div>` : ''}</div>`).join('') || vazio('Nenhuma receita cadastrada.')}</div>`;
+    if (V.sub === 'receitas' || V.sub === 'anexos') return topo + `<div class="painel">${D.receitas.filter(r => naoAnexo(r) === (V.sub === 'receitas')).map(r => `<div class="item"><div class="c"><button class="abre" data-abrir="receitas:${r.id}">${esc(r.itens || r.tipo)}</button> ${tagVis(r)} ${r.pendencias.length || !naoAnexo(r) ? '' : '<span class="tag ok">Completa</span>'}<small>${esc(r.tipo)} de ${fmtData(r.data_emissao) || 'data não informada'}${r.profissional ? ' · ' + esc(r.profissional) : ''}${quem(r) ? ' · ' + esc(quem(r)) : ''}</small>
+      ${r.valida_ate ? `<span class="tag ${r.valida_ate < hoje() ? '' : r.uso_continuo && diasAte(r.valida_ate) <= 30 ? 'warn' : 'info'}">${r.valida_ate < hoje() ? 'Não serve mais para novas compras' : 'Compre remédios até ' + fmtData(r.valida_ate)}</span>` : ''}${pd(r)}</div>${meu(r) && r.arquivo ? `<div class="a"><button class="btn small" data-ver="${esc(r.arquivo)}">Abrir arquivo</button></div>` : ''}</div>`).join('') || vazio(V.sub === 'anexos' ? 'Nenhum anexo guardado.' : 'Nenhuma receita cadastrada.')}</div>`;
     if (V.sub === 'resumo') return topo + resumoAno();
     const F = { todas: () => 1, pend: d => pedidas().includes(d) && d.pendencias.length, prontas: d => meu(d) && d.situacao === 'A enviar' && !d.pendencias.length, andam: d => ['Enviada', 'Devolvida', 'Aprovada'].includes(d.situacao), pagas: d => d.situacao === 'Paga' };
     const q = k => D.despesas.filter(F[k]).length, cor = { 'A enviar': '', Enviada: 'info', Devolvida: 'warn', Aprovada: 'ok', Paga: 'ok', Indeferida: 'warn', 'Não pedir': '' };
