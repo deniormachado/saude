@@ -229,6 +229,19 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar) {
   }
   dlg.showModal();
 }
+// Despesa lançada por engano vira anexo, com o mesmo arquivo; o que estava preenchido vai para as observações
+function anexosDe(d) {
+  const era = [d.fornecedor, d.valor && fmtR$(d.valor), d.comprovante_tipo, d.comprovante_numero && 'nº ' + d.comprovante_numero].filter(Boolean).join(' · ');
+  const a = { tipo: 'Anexo', pessoa_id: d.pessoa_id, visibilidade: d.visibilidade, data_emissao: d.data_despesa, itens: d.descricao, arquivo: d.comprovante_arquivo, observacoes: [d.observacoes, era && 'Estava em Despesas: ' + era].filter(Boolean).join('\n') || null };
+  return !d.pagamento_arquivo ? [a] : !d.comprovante_arquivo ? [{ ...a, arquivo: d.pagamento_arquivo }] : [a, { ...a, itens: d.descricao + ' (pagamento)', arquivo: d.pagamento_arquivo }];
+}
+async function naoEhDespesa(d) {
+  if (!await confirmar('Não é despesa?', `"${d.descricao}" sai de Despesas e vai para Anexos, com o mesmo arquivo.`, 'Passar para Anexos')) return;
+  await tentar(async () => {
+    const novos = await ok(sb.from('receitas').insert(anexosDe(d)).select());
+    try { await ok(sb.from('despesas').delete().eq('id', d.id)); } catch (e) { await sb.from('receitas').delete().in('id', novos.map(r => r.id)); throw e; } // não deixa o item nos dois lugares
+    await atualizar(); toast('Passou para Anexos.'); });
+}
 function confirmar(titulo, texto, rotulo = 'Excluir') {
   return new Promise(res => { const d = document.createElement('dialog'); d.style.width = 'min(420px,calc(100vw - 24px))';
     d.innerHTML = `<div class="dhead"><h2>${esc(titulo)}</h2></div><div class="dbody">${esc(texto)}</div><div class="dfoot"><div class="sp"></div><button class="btn" value="0">Cancelar</button><button class="btn primary" value="1">${esc(rotulo)}</button></div>`;
@@ -395,7 +408,7 @@ const TELAS = {
     const q = k => D.despesas.filter(F[k]).length, cor = { 'A enviar': '', Enviada: 'info', Devolvida: 'warn', Aprovada: 'ok', Paga: 'ok', Indeferida: 'warn', 'Não pedir': '' };
     return topo + avisoPrazo() + chips([['todas', `Todas (${q('todas')})`], ['pend', `Com pendência (${q('pend')})`], ['prontas', `Prontas para enviar (${q('prontas')})`], ['andam', `No Salus (${q('andam')})`], ['pagas', `Pagas (${q('pagas')})`]], V.filtro, 'filtro')
       + `<div class="painel">${D.despesas.filter(F[V.filtro]).map(d => `<div class="item"><div class="c"><button class="abre" data-abrir="despesas:${d.id}">${esc(d.descricao)}</button> ${tagVis(d)} <span class="tag ${cor[d.situacao]}">${d.situacao}</span> ${d.situacao === 'A enviar' && !d.pendencias.length ? '<span class="tag ok">Completa</span>' : ''}
-        <small>${esc(d.categoria)} · ${fmtData(d.data_despesa) || 'sem data'}${quem(d) ? ' · ' + esc(quem(d)) : ''}${d.fornecedor ? ' · ' + esc(d.fornecedor) : ''}</small>${pd(d)}</div><div class="a"><b>${d.valor ? fmtR$(d.valor) : ''}</b>${meu(d) ? ver(d.comprovante_arquivo, 'Ver documento') + ver(d.pagamento_arquivo, 'Ver pagamento') + editar('despesas', d) : ''}${meu(d) && ['A enviar', 'Devolvida'].includes(d.situacao) ? `<button class="btn small${d.pendencias.length ? '' : ' primary'}" data-enviada="${d.id}">Marcar como enviada</button>` : ''}</div></div>`).join('') || vazio('Nada por aqui.')}</div>
+        <small>${esc(d.categoria)} · ${fmtData(d.data_despesa) || 'sem data'}${quem(d) ? ' · ' + esc(quem(d)) : ''}${d.fornecedor ? ' · ' + esc(d.fornecedor) : ''}</small>${pd(d)}</div><div class="a"><b>${d.valor ? fmtR$(d.valor) : ''}</b>${meu(d) ? ver(d.comprovante_arquivo, 'Ver documento') + ver(d.pagamento_arquivo, 'Ver pagamento') + editar('despesas', d) + (d.situacao === 'A enviar' && d.pendencias.length ? `<button class="btn small" data-naodesp="${d.id}">Não é despesa</button>` : '') : ''}${meu(d) && ['A enviar', 'Devolvida'].includes(d.situacao) ? `<button class="btn small${d.pendencias.length ? '' : ' primary'}" data-enviada="${d.id}">Marcar como enviada</button>` : ''}</div></div>`).join('') || vazio('Nada por aqui.')}</div>
       ${V.filtro === 'prontas' ? '<p class="dica"><b>Ao pedir:</b> um pedido para cada nota, junto com a receita dela, mesmo que a receita já tenha ido em outro pedido. O mês da despesa é o mês da nota.</p>' : ''}<p class="dica">O pedido é feito por você em <a href="https://apps.tjrs.jus.br/salus" target="_blank" rel="noopener">apps.tjrs.jus.br/salus</a>, menu Solicitações, Despesas extraordinárias. Este site só confere e organiza os documentos.</p>`;
   },
   fichas() {
@@ -548,6 +561,7 @@ document.addEventListener('click', e => {
   if (s.desfaz) return tentar(async () => { await ok(sb.from('doses').delete().eq('id', +s.desfaz)); await atualizar(); });
   if (s.comprei) { const m = D.medicamentos.find(x => x.id === +s.comprei), d = janela(`Comprei ${m.nome}`, `<form class="linha"><input name="q" inputmode="decimal" required placeholder="Quantas unidades" aria-label="Quantas unidades" style="flex:1"><button class="btn primary">Somar ao estoque</button></form>`);
     $('form', d).onsubmit = ev => { ev.preventDefault(); tentar(async () => { const q = lerNum(ev.target.q.value); if (!(q > 0)) throw new Error('Informe a quantidade.'); await ok(sb.from('medicamentos').update({ estoque: Math.max(0, Number(m.estoque || 0)) + q }).eq('id', m.id)); d.remove(); await atualizar(); toast('Estoque atualizado. Lance a nota em Ressarcimento.'); }); }; return; }
+  if (s.naodesp) return naoEhDespesa(D.despesas.find(x => x.id === +s.naodesp));
   if (s.enviada) { const d = D.despesas.find(x => x.id === +s.enviada); return (async () => { if (d.pendencias.length && !await confirmar('Marcar mesmo com pendências?', `Falta resolver: ${d.pendencias.join('; ')}. O pedido pode ser indeferido.`, 'Marcar')) return; await tentar(async () => { await ok(sb.from('despesas').update({ situacao: 'Enviada', data_envio: hoje() }).eq('id', d.id)); await atualizar(); }); })(); }
   if (s.mes) { if (s.mes === '0') { V.mes = hoje().slice(0, 7); V.dia = hoje(); } else { const [y, m] = V.mes.split('-').map(Number); V.mes = isoLocal(new Date(y, m - 1 + +s.mes, 1)).slice(0, 7); } return desenhar(); }
   if ('quem' in s) { V.quem = s.quem; V.pessoaMed = V.pessoaEx = +s.quem || ''; return desenhar(); }
