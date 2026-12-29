@@ -155,8 +155,13 @@ Se for exame, escreva depois um resultado por linha: nome; valor; unidade; refer
 Se for outro documento, transcreva o texto completo.
 Mantenha as vírgulas e os sinais < e > como no original. Datas em dia/mês/ano.
 Se algo não estiver legível, escreva [ilegível]. Nunca complete por dedução.`;
+// a IA escreve "Laboratório: não consta na imagem": isso não é nome de laboratório
+const SEM_DADO = /^[[("' ]*(nao (consta|informad|identificad|legivel|disponivel|encontrad|especificad|mencionad|ha )|sem (informacao|identificacao)|ausente|ilegivel)/, ROT_LAB = /^\s*(?:laborat[oó]rio|cl[ií]nica)[^:;\n]{0,40}:[ \t]*/i;
+const limparLab = s => { const x = (s || '').replace(ROT_LAB, '').trim(); return SEM_DADO.test(norm(x)) ? '' : x; };
+const semNumeros = d => d.tipo === 'Exame' && !d.sangue && d.c.tipo_exame === 'Imagem' && !String(d.c._res || '').trim(); // exame de imagem: não se cobram resultados
 function lerColado(texto, nome, onde) { // aceita texto simples, "nome; valor; unidade; referência" e tabela em markdown
-  const limpo = texto.replace(/\r/g, '').replace(/\*\*|`+/g, '').replace(/^[ \t]*(#+|>|[-*•])[ \t]+/gm, '').replace(/\b((?:19|20)\d{2})-(\d{2})-(\d{2})\b/g, '$3/$2/$1'), res = [], resto = [], vistos = new Set(); let semRef = 0, pulados = 0;
+  const tudo = texto.replace(/\r/g, '').replace(/\*\*|`+/g, '').replace(/^[ \t]*(#+|>|[-*•])[ \t]+/gm, '').replace(/\b((?:19|20)\d{2})-(\d{2})-(\d{2})\b/g, '$3/$2/$1'), linhaLab = tudo.split('\n').find(l => ROT_LAB.test(l)),
+    limpo = tudo.split('\n').filter(l => !SEM_DADO.test(norm(/^[^:;|]{1,60}:(.*)$/.exec(l)?.[1] || '').trim())).join('\n'), res = [], resto = [], vistos = new Set(); let semRef = 0, pulados = 0;
   for (const l of limpo.split('\n').map(l => l.trim()).filter(Boolean)) {
     const tab = l.startsWith('|'), p = (tab ? l.replace(/^\||\|$/g, '').split('|') : l.split(';')).map(x => x.trim().replace(/;/g, ','));
     if (tab && p.every(x => /^:?-*:?$/.test(x))) continue;
@@ -167,7 +172,7 @@ function lerColado(texto, nome, onde) { // aceita texto simples, "nome; valor; u
     const linha = n => p.slice(0, n).join('; ').replace(/(; ?)+$/, ''); try { lerResultados(linha(4)); res.push(linha(4)); } catch { semRef++; res.push(linha(3)); }
   }
   const x = extrair(limpo, nome, onde), diz = norm(/^tipo[^:\n]*:(.*)$/im.exec(limpo)?.[1]); if (diz && /sangue/.test(diz)) { x.tipo = 'Exame'; x.sangue = true; } else if (diz) { const t = identificarNome(diz); if (t) { x.tipo = t[0]; if (t[1]) x.c.comprovante_tipo = t[1]; if (t[0] !== 'Exame') x.sangue = false; } }
-  if (res.length && !x.tipo) x.tipo = 'Exame'; x.c._res = x.tipo !== 'Exame' ? '' : res.length ? res.join('\n') : acharResultados(resto.join('\n')); return { ...x, semRef, pulados };
+  x.c.laboratorio = limparLab(linhaLab ?? x.c.laboratorio); if (res.length && !x.tipo) x.tipo = 'Exame'; x.c._res = x.tipo !== 'Exame' ? '' : res.length ? res.join('\n') : acharResultados(resto.join('\n')); return { ...x, semRef, pulados };
 }
 function usarColado(d, texto) { // o que veio no texto vale mais que a leitura automática; pessoa e nome que já estavam ficam
   const x = lerColado(texto, d.f.name, d.onde), avisos = []; if (x.semRef) avisos.push(`${plural(x.semRef, 'referência não entendida', 'referências não entendidas')}`); if (x.pulados) avisos.push(`${plural(x.pulados, 'resultado ilegível ou repetido ficou de fora', 'resultados ilegíveis ou repetidos ficaram de fora')}`);
@@ -293,7 +298,7 @@ async function limparArquivos() { // tira os arquivos que já saíram da lista
 async function recuperarLista() {
   try {
     const faixa = IDBKeyRange.bound(chave('arq|'), chave('arq|\uffff')), [g, ks, fs] = await Promise.all([local('readonly', s => s.get(chave('lista'))), local('readonly', s => s.getAllKeys(faixa)), local('readonly', s => s.getAll(faixa))]), arq = new Map(ks.map((k, i) => [k, fs[i]])), docs = [];
-    for (const d of g?.docs || []) { const f = jaNoSite(d.h) ? null : arq.get(chave('arq|' + d.h)); if (f) docs.push({ ...d, f }); }
+    for (const d of g?.docs || []) { const f = jaNoSite(d.h) ? null : arq.get(chave('arq|' + d.h)); if (f) docs.push({ ...d, c: { ...d.c, laboratorio: limparLab(d.c?.laboratorio) }, f }); }
     CG.docs = docs; CG.fora = g?.fora || []; listaPronta = true; await limparArquivos();
   } catch (e) { console.warn(e); } // navegador sem armazenamento: a carga funciona, só não fica guardada
 }
@@ -373,7 +378,7 @@ function conferir(d) { // [impede lançar, só avisa]
   if (d.tipo === 'Anexo') { s(c.descricao, 'Falta a descrição', T); return [T, A]; }
   if (d.tipo === 'Despesa') { s(c.categoria, 'Escolha o tipo de despesa', T); s(c.descricao, 'Falta a descrição', T); const v = lerNum(c.valor); if (Number.isNaN(v) || v <= 0 && v !== null) T.push('Valor inválido'); s(c.comprovante_tipo, 'Falta dizer qual é o documento'); s(c.data, 'Falta a data'); s(c.valor, 'Falta o valor'); s(c.fornecedor, 'Falta quem emitiu'); if (c.comprovante_tipo !== 'Boleto ou extrato') { s(c.comprovante_numero, 'Falta o número'); if (!d.leu && !d.cpf) A.push('Não achei CPF no documento: o Salus exige'); }
     if (c.data && hoje() > `${+c.data.slice(0, 4) + 1}-01-31`) A.push('Prazo do Salus já encerrado para esta data'); if (c.comprovante_numero && D.despesas.some(x => meu(x) && x.comprovante_numero === c.comprovante_numero && Number(x.valor) === v)) A.push('Parece já lançada: há despesa com o mesmo número e valor'); }
-  else if (d.tipo === 'Exame') { s(c.titulo, 'Falta o nome', T); s(c.data, 'Falta a data', T); try { if (!lerResultados(c._res).length) A.push('Sem resultados: não entra no histórico'); } catch (e) { T.push(e.message); } }
+  else if (d.tipo === 'Exame') { s(c.titulo, 'Falta o nome', T); s(c.data, 'Falta a data', T); try { if (!lerResultados(c._res).length && !semNumeros(d)) A.push('Sem resultados: não entra no histórico'); } catch (e) { T.push(e.message); } }
   else { s(c.data, 'Falta a data de emissão'); s(c.profissional, 'Falta o profissional'); s(c.registro, 'Falta o CRM ou CRO'); s(c.itens, 'Falta o que foi prescrito'); }
   return [T, A];
 }
@@ -393,7 +398,7 @@ function cartao(d, i) {
     return `<div class="f${t === 'area' ? ' full' : ''}"><label for="${id}">${r}</label>${Array.isArray(t) ? `<select ${a}>${optar([['', '— escolha —'], ...t], v)}</select>` : t === 'area' ? `<textarea ${a}>${esc(v)}</textarea>` : `<input ${a} ${t === 'date' ? 'type="date"' : k === 'valor' ? 'inputmode="decimal"' : ''} value="${esc(v)}">`}</div>`; };
   const curto = CG.docs.length > POR_PAG && !CG.abertos.has(d.h); // lista grande: uma linha com tipo e data, e o resto em "Detalhes"
   return `<div class="painel"><div class="linha"><b style="overflow-wrap:anywhere;flex:1 1 200px">${esc(d.onde)}</b><button class="btn small" data-olhar="${i}">Ver documento</button>${matchMedia('(pointer:coarse)').matches ? '' : `<button class="btn small" data-prompt="${i}">Copiar prompt</button>`}<button class="btn small" data-md="${i}">Carregar .md</button><button class="btn small" data-colar="${i}">Colar texto</button><button class="btn small" data-desp="${i}">${d.desp ? 'Voltar para a lista' : 'Desprezar'}</button><select data-i="${i}" data-tipo aria-label="O que é este documento">${optar(OPC_TIPO, d.tipo === 'Exame' && d.sangue ? 'Sangue' : d.tipo)}</select>${curto && CAMPOS_CARGA[d.tipo] ? `<input type="date" data-i="${i}" data-k="data" aria-label="Data" style="width:auto" value="${esc(d.c.data)}">` : ''}${curto ? `<button class="btn small" data-detalhes="${esc(d.h)}">Detalhes</button>` : ''}</div>
-    ${d.copia ? `<p class="dica">Parece cópia de <b>${esc(d.copia)}</b>: não será lançado. Se não for, escolha o tipo.</p>` : ''}${d.leu ? `<p class="dica">${esc(d.leu)}.</p>` : ''}${!curto && CAMPOS_CARGA[d.tipo] ? `<div class="grid"><div class="f"><label for="cg${i}_p">Para quem</label><select id="cg${i}_p" data-i="${i}" data-k="pessoa_id">${optar([['', '— escolha —'], ...D.pessoas.filter(meu).map(p => [p.id, p.nome])], d.c.pessoa_id)}</select></div>${CAMPOS_CARGA[d.tipo].map(campo).join('')}</div>` : ''}<div data-faltas="${i}" style="margin-top:8px">${faltasHtml(d)}</div></div>`;
+    ${d.copia ? `<p class="dica">Parece cópia de <b>${esc(d.copia)}</b>: não será lançado. Se não for, escolha o tipo.</p>` : ''}${d.leu ? `<p class="dica">${esc(d.leu)}.</p>` : ''}${!curto && CAMPOS_CARGA[d.tipo] ? `<div class="grid"><div class="f"><label for="cg${i}_p">Para quem</label><select id="cg${i}_p" data-i="${i}" data-k="pessoa_id">${optar([['', '— escolha —'], ...D.pessoas.filter(meu).map(p => [p.id, p.nome])], d.c.pessoa_id)}</select></div>${CAMPOS_CARGA[d.tipo].filter(k => k[0] !== '_res' || !semNumeros(d)).map(campo).join('')}</div>` : ''}<div data-faltas="${i}" style="margin-top:8px">${faltasHtml(d)}</div></div>`;
 }
 TELAS.carga = () => {
   const toque = matchMedia('(pointer:coarse)').matches, topo = `<div class="linha"><h2>Carga inicial</h2></div>`;
@@ -442,6 +447,7 @@ $('#tela').addEventListener('change', e => {
   const x = e.target; if (x.id === 'pasta' && x.files.length) return void lerPasta(x.files);
   if (x.dataset.faixa) { CG[x.dataset.faixa] = x.value; CG.pag = 0; return desenhar(); }
   if (x.id === 'cgTodos' && x.value) { filtrados().forEach(d => { if (!d.c.pessoa_id) d.c.pessoa_id = +x.value; }); guardarLista(); return desenhar(); }
+  if (x.dataset.k === 'tipo_exame' && aba === 'carga') { const y = scrollY, id = x.id; desenhar(); scrollTo(0, y); $('#' + id)?.focus(); return; } // mostra ou esconde os resultados
   if ('tipo' in x.dataset && aba === 'carga') { const d = CG.docs[x.dataset.i], sg = x.value === 'Sangue'; d.tipo = sg ? 'Exame' : x.value; d.sangue = sg; d.c.titulo = tituloSangue(d.c.titulo || '', sg); if (sg) d.c.tipo_exame = 'Laboratorial'; guardarLista(); const y = scrollY; desenhar(); scrollTo(0, y); }
 });
 $('#tela').addEventListener('click', async e => {
