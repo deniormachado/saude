@@ -144,7 +144,7 @@ function extrair(texto, nome, onde = nome) {
     pessoa_id: acharPessoa(t), data, descricao: titulo, titulo: tituloSangue(titulo, sangue),
     comprovante_tipo: id[1] || '', categoria: cat, comprovante_numero: num.replace(/\.$/, ''), fornecedor: (firma.replace(/CNPJ.*$/i, '') || (id[1] === 'Receita Saúde' && prof?.[1]) || '').trim().slice(0, 80), valor: acharValor(t),
     profissional: prof ? prof[1].trim() : '', registro: reg ? `${reg[1]}${reg[2] || reg[4] ? '-' + (reg[2] || reg[4]) : ''} ${reg[3]}` : '', itens: itens.join('\n').slice(0, 600), uso_continuo: /uso continuo|tempo indeterminado/.test(t),
-    tipo_exame: !sangue && IMAGEM.test(t || norm(titulo)) ? 'Imagem' : 'Laboratorial', laboratorio: (linhas.find(l => /laborat[oó]rio|cl[ií]nica|diagn[oó]stic/i.test(l) && l.length < 80) || '').trim(), _res: id[0] === 'Exame' ? res : '' },
+    tipo_exame: !sangue && IMAGEM.test(t || norm(titulo)) ? 'Imagem' : 'Laboratorial', laboratorio: acharLab(linhas), _res: id[0] === 'Exame' ? res : '' },
     cpf: /\b\d{3}\.?\d{3}\.?\d{3}-\d{2}\b/.test(texto) };
 }
 
@@ -158,6 +158,21 @@ Se algo não estiver legível, escreva [ilegível]. Nunca complete por dedução
 // a IA escreve "Laboratório: não consta na imagem": isso não é nome de laboratório
 const SEM_DADO = /^[[("' ]*(nao (consta|informad|identificad|legivel|disponivel|encontrad|especificad|mencionad|ha )|sem (informacao|identificacao)|ausente|ilegivel)/, ROT_LAB = /^\s*(?:laborat[oó]rio|cl[ií]nica)[^:;\n]{0,40}:[ \t]*/i;
 const limparLab = s => { const x = (s || '').replace(ROT_LAB, '').trim(); return SEM_DADO.test(norm(x)) ? '' : x; };
+// nome de laboratório, e não uma frase do laudo com "clínica" ou "diagnóstico" no meio; na dúvida, fica vazio
+const LAB = /\b(laborat[oó]rio|cl[ií]nica|instituto|centro (?=de |cl[ií]nico|m[eé]dico|diagn|radiol)|servi[cç]o de (?=radiol|diagn|imagem|patol|medicina))/i;
+const ehFrase = s => /^[^\p{L}\d]|^\p{Ll}|[.,:;]$/u.test(s) || (s.match(/(?<!\p{L})\p{Ll}{4,}/gu) || []).length > 1;
+function acharLab(linhas) {
+  for (const l of linhas) {
+    let s = l.trim(); if (s.length >= 80) continue;
+    if (ROT_LAB.test(s)) { s = limparLab(s); if (s && !ehFrase(s)) return s; continue; }
+    const m = LAB.exec(s); if (!m || m.index && !/realizado|^CR[MF]\b/i.test(s.slice(0, m.index))) continue;
+    s = s.slice(m.index).replace(/^(laborat[oó]rio) de apoio /i, '$1 ').replace(/[\s\-–\/(]*\b(CNES|CNPJ|CR[MF]|CRBM|RQE|NTA|MATRIZ|FILIAL|TEL|FONE)\b.*$/i, '').trim();
+    const resto = s.split(/\s+/).slice(1).filter(p => !/^(d[aeo]s?|e|por|-|–)$/i.test(p));
+    if (resto.length && resto.every(p => /^[\p{Lu}\d&]/u.test(p)) && !/[.,:;]$/.test(s) && !/^cl[ií]nica (m[eé]dica|geral|cir[uú]rgica)$|respons[aá]vel|assinatura/i.test(s)) return s;
+  }
+  return '';
+}
+const labGuardado = s => { const x = limparLab(s); return /realizado/i.test(x) || ehFrase(x) ? acharLab([x]) : x; }; // listas lidas antes desta correção
 const semNumeros = d => d.tipo === 'Exame' && !d.sangue && d.c.tipo_exame === 'Imagem' && !String(d.c._res || '').trim(); // exame de imagem: não se cobram resultados
 function lerColado(texto, nome, onde) { // aceita texto simples, "nome; valor; unidade; referência" e tabela em markdown
   const tudo = texto.replace(/\r/g, '').replace(/\*\*|`+/g, '').replace(/^[ \t]*(#+|>|[-*•])[ \t]+/gm, '').replace(/\b((?:19|20)\d{2})-(\d{2})-(\d{2})\b/g, '$3/$2/$1'), linhaLab = tudo.split('\n').find(l => ROT_LAB.test(l)),
@@ -298,7 +313,7 @@ async function limparArquivos() { // tira os arquivos que já saíram da lista
 async function recuperarLista() {
   try {
     const faixa = IDBKeyRange.bound(chave('arq|'), chave('arq|\uffff')), [g, ks, fs] = await Promise.all([local('readonly', s => s.get(chave('lista'))), local('readonly', s => s.getAllKeys(faixa)), local('readonly', s => s.getAll(faixa))]), arq = new Map(ks.map((k, i) => [k, fs[i]])), docs = [];
-    for (const d of g?.docs || []) { const f = jaNoSite(d.h) ? null : arq.get(chave('arq|' + d.h)); if (f) docs.push({ ...d, c: { ...d.c, laboratorio: limparLab(d.c?.laboratorio) }, f }); }
+    for (const d of g?.docs || []) { const f = jaNoSite(d.h) ? null : arq.get(chave('arq|' + d.h)); if (f) docs.push({ ...d, c: { ...d.c, laboratorio: labGuardado(d.c?.laboratorio) }, f }); }
     CG.docs = docs; CG.fora = g?.fora || []; listaPronta = true; await limparArquivos();
   } catch (e) { console.warn(e); } // navegador sem armazenamento: a carga funciona, só não fica guardada
 }
