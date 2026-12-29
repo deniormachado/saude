@@ -50,7 +50,7 @@ async function lerFoto(f) {
   const b = await createImageBitmap(f), e = Math.min(1, 2400 / Math.max(b.width, b.height)), tela = document.createElement('canvas'); tela.width = b.width * e; tela.height = b.height * e;
   tela.getContext('2d').drawImage(b, 0, 0, tela.width, tela.height); b.close(); const t = await lerImagem(tela); tela.width = 0; return t;
 }
-const LEITURA = 2; // muda quando a leitura melhora: o que foi lido antes pode ser relido
+const LEITURA = 3; // muda quando a leitura melhora: o que foi lido antes pode ser relido
 async function lerDocumento(f, onde) {
   let texto = '', leu = '', img = false;
   try {
@@ -106,11 +106,17 @@ function acharValor(t) {
 const UNID = '(?:(?:m|n|p|mc|[µμu])?g\\/(?:dL|mL|L)|[µμum]?UI\\/m?L|k?U\\/m?L|(?:m|n|p|[µμu])?mol\\/L|mEq\\/L|mg\\/24\\s?h|(?:milh[õo]es|mil)?\\/(?:mm[³3]|[µμu]L)|mm\\/h|mL\\/min(?:\\/1,73\\s?m[²2])?|segundos|fL|pg|%)';
 // palavras de tabela de referência, que não são nome de exame
 const NAO_EXAME = /refer|desej|otimo|inferior|superior|maior|menor|risco|limitrofe|anterior|acima|abaixo|\b(norma(l|is)|ate|anos?|meses|dias|semanas|trimestre|alto|baixo|meta|homem|homens|mulher|mulheres|masculino|feminino|adultos?|criancas?|gestantes?|idosos?|recem|meninos?|meninas?|diabetes|pre-?diabetes|deficiencia|insuficiencia|suficiencia|toxicidade)\b/;
+// pedaço de frase, de nota ou de tabela, que não é nome de exame ("que 5,7 %", "de 126 mg/dL", "NOTA(2): ...")
+const nomeRuim = s => /^[^\p{L}\d]|(^|\s)[cs]\/\s*jejum|-{3,}|:\s*de\b/iu.test(s.trim()) || /^(de|do|da|que|em|ou|e|a|o|os|as|com|para|entre|nota|valor|valores|coluna|metodo|especificidade|sensibilidade|puberdade|diabeticos?|aumentad[oa]|(muito )?elevad[oa]|desejavel)\b|limite de deteccao|\bvalores de\b/.test(norm(s).trim());
+// a glicada e a glicemia estimada vêm em frase no laudo: viram linha de resultado
+const arrumarGlicada = t => t.replace(/(^|\n)[ \t]*(\d{1,2},\d)[ \t]*%\s*\n\s*(?=Esse valor de hemoglobina glicada)/gi, '$1Hemoglobina glicada $2 %\n').replace(/glicemia m[ée]dia estimada\s+de\s+(?=\d)/gi, '\nGlicemia média estimada ');
 function acharResultados(texto) { // só linhas com nome, número e unidade conhecida; o resto fica para o usuário
   const N = '\\d+(?:[.,]\\d+)*', re = new RegExp(`^(\\S.{1,60}?)[\\s.:]*\\s([<>]=?)?\\s*(${N})\\s*(${UNID})(?![\\w\\/])(.*)$`, 'i'), vistos = new Set(), n = s => lerNum(s);
-  return texto.split('\n').map(l => {
-    const m = re.exec(l.trim()); if (!m) return null; const nome = m[1].replace(/resultado/i, '').replace(/[\s.:;\-<>=]+$/, '').replace(/\s*;\s*/g, ', ').trim(), nn = norm(nome);
-    if (!/\p{L}{2}/u.test(nome) || NAO_EXAME.test(nn) || vistos.has(nn)) return null;
+  return arrumarGlicada(texto).split('\n').map((l, i, todas) => {
+    const m = re.exec(l.trim()); if (!m) return null; let nome = m[1].replace(/resultado/i, '').replace(/[\s.:;\-<>=]+$/, '').replace(/\s*;\s*/g, ', ').trim(), nn = norm(nome);
+    if (nn === 'corpuscular media') nn = norm(nome = 'CHCM'); // o nome quebra em duas linhas no laudo
+    if (/^(total|direta|indireta)$/.test(nn)) { if (!todas.slice(Math.max(0, i - 8), i).some(x => /bilirrubina/i.test(x))) return null; nn = norm(nome = 'Bilirrubina ' + nome.toLowerCase()); }
+    if (!/\p{L}{2}/u.test(nome) || nomeRuim(m[1]) || NAO_EXAME.test(nn) || vistos.has(nn)) return null;
     if (/\d[.,\/]\d|\d\s*(a|e|-|–)$|[a-z]{4,}\s+\d+$/.test(nn)) return null; // sobrou número no nome: é faixa de referência, data ou outra coluna
     const valor = n(m[3]); if (valor == null || Number.isNaN(valor)) return null; vistos.add(nn);
     const o = { nome, valor: m[2] ? null : valor, valor_texto: `${m[2]} ${m[3]}`, unidade: m[4], ref_min: null, ref_max: null }, r = m[5]; let x; // "< 0,01" fica como texto
@@ -173,6 +179,7 @@ function acharLab(linhas) {
   return '';
 }
 const labGuardado = s => { const x = limparLab(s); return /realizado/i.test(x) || ehFrase(x) ? acharLab([x]) : x; }; // listas lidas antes desta correção
+const limparRes = s => (s || '').split('\n').filter(l => !l.trim() || !nomeRuim(l.split(';')[0])).join('\n');
 const semNumeros = d => d.tipo === 'Exame' && !d.sangue && d.c.tipo_exame === 'Imagem' && !String(d.c._res || '').trim(); // exame de imagem: não se cobram resultados
 function lerColado(texto, nome, onde) { // aceita texto simples, "nome; valor; unidade; referência" e tabela em markdown
   const tudo = texto.replace(/\r/g, '').replace(/\*\*|`+/g, '').replace(/^[ \t]*(#+|>|[-*•])[ \t]+/gm, '').replace(/\b((?:19|20)\d{2})-(\d{2})-(\d{2})\b/g, '$3/$2/$1'), linhaLab = tudo.split('\n').find(l => ROT_LAB.test(l)),
@@ -313,7 +320,7 @@ async function limparArquivos() { // tira os arquivos que já saíram da lista
 async function recuperarLista() {
   try {
     const faixa = IDBKeyRange.bound(chave('arq|'), chave('arq|\uffff')), [g, ks, fs] = await Promise.all([local('readonly', s => s.get(chave('lista'))), local('readonly', s => s.getAllKeys(faixa)), local('readonly', s => s.getAll(faixa))]), arq = new Map(ks.map((k, i) => [k, fs[i]])), docs = [];
-    for (const d of g?.docs || []) { const f = jaNoSite(d.h) ? null : arq.get(chave('arq|' + d.h)); if (f) docs.push({ ...d, c: { ...d.c, laboratorio: labGuardado(d.c?.laboratorio) }, f }); }
+    for (const d of g?.docs || []) { const f = jaNoSite(d.h) ? null : arq.get(chave('arq|' + d.h)); if (f) docs.push({ ...d, c: { ...d.c, laboratorio: labGuardado(d.c?.laboratorio), _res: limparRes(d.c?._res) }, f }); }
     CG.docs = docs; CG.fora = g?.fora || []; listaPronta = true; await limparArquivos();
   } catch (e) { console.warn(e); } // navegador sem armazenamento: a carga funciona, só não fica guardada
 }
@@ -429,7 +436,7 @@ TELAS.carga = () => {
   const nDesp = CG.docs.filter(d => d.desp).length, desps = nDesp ? `<div class="painel"><div class="linha" style="margin:0"><div style="flex:1 1 260px"><b>${plural(nDesp, 'documento desprezado', 'documentos desprezados')}</b><p class="dica" style="margin:4px 0 0">${toque ? 'No computador, ponha' : 'O comando põe'} "${PREFIXO.trim()}" no começo do nome de cada arquivo, na pasta. As próximas leituras pulam esses arquivos. Para voltar atrás depois, tire o prefixo do nome.</p></div>${toque ? '' : '<button class="btn" data-comando>Copiar comando para renomear</button>'}</div></div>` : '';
   const todosBt = CG.filtro !== 'todos' && CG.filtro !== 'desp' && todos.length ? `<div class="linha"><button class="btn small" data-desp-todos>Desprezar todos deste filtro (${todos.length})</button></div>` : '';
   const vagos = todos.some(d => CAMPOS_CARGA[d.tipo] && !d.c.pessoa_id);
-  return topo + (velhos ? `<div class="aviso">${plural(velhos, 'documento foi lido', 'documentos foram lidos')} antes de o site saber ler digitalizados e separar exames de sangue. <button class="btn small" data-reler>Ler de novo</button></div>` : '') + chips(FILTROS.map(([k, r, f]) => [k, `${r} (${CG.docs.filter(noFiltro(k, f)).length})`]).filter(([k, r]) => k === 'todos' || k === CG.filtro || !r.endsWith(' (0)')), CG.filtro, 'filtrar') + `<div class="linha"><label for="cgDe">De</label><input type="date" id="cgDe" data-faixa="de" style="width:auto" value="${esc(CG.de)}"><label for="cgAte">até</label><input type="date" id="cgAte" data-faixa="ate" style="width:auto" value="${esc(CG.ate)}">${CG.de || CG.ate ? '<button class="btn small" data-sem-faixa>Todas as datas</button>' : ''}</div>` + (CG.de && CG.ate && CG.de > CG.ate ? '<div class="aviso">A data inicial é depois da final.</div>' : '') + `<div class="painel"><div class="linha" style="margin:0"><span id="cargaResumo">${resumoCarga()}</span><span class="sp"></span>${campo}<button class="btn" data-pasta-nova>Limpar lista</button><button class="btn" data-pasta>${toque ? 'Adicionar arquivos' : 'Adicionar pasta'}</button><button class="btn primary" data-lancar${prontos().length ? '' : ' disabled'}>Lançar ${prontos().length}</button></div>
+  return topo + (velhos ? `<div class="aviso">${plural(velhos, 'documento foi lido', 'documentos foram lidos')} por uma versão anterior do site. Ler de novo completa o que falta, sem mudar o que já está preenchido. <button class="btn small" data-reler>Ler de novo</button></div>` : '') + chips(FILTROS.map(([k, r, f]) => [k, `${r} (${CG.docs.filter(noFiltro(k, f)).length})`]).filter(([k, r]) => k === 'todos' || k === CG.filtro || !r.endsWith(' (0)')), CG.filtro, 'filtrar') + `<div class="linha"><label for="cgDe">De</label><input type="date" id="cgDe" data-faixa="de" style="width:auto" value="${esc(CG.de)}"><label for="cgAte">até</label><input type="date" id="cgAte" data-faixa="ate" style="width:auto" value="${esc(CG.ate)}">${CG.de || CG.ate ? '<button class="btn small" data-sem-faixa>Todas as datas</button>' : ''}</div>` + (CG.de && CG.ate && CG.de > CG.ate ? '<div class="aviso">A data inicial é depois da final.</div>' : '') + `<div class="painel"><div class="linha" style="margin:0"><span id="cargaResumo">${resumoCarga()}</span><span class="sp"></span>${campo}<button class="btn" data-pasta-nova>Limpar lista</button><button class="btn" data-pasta>${toque ? 'Adicionar arquivos' : 'Adicionar pasta'}</button><button class="btn primary" data-lancar${prontos().length ? '' : ' disabled'}>Lançar ${prontos().length}</button></div>
     ${prontos().reduce((s, d) => s + d.f.size, 0) > 838860800 ? '<p class="dica"><b>Atenção:</b> o plano gratuito do Supabase guarda 1 GB de arquivos. Lance por partes, usando os filtros.</p>' : ''}
     <p class="dica">Confira cada um com o documento aberto: a leitura automática pode errar. O que ainda faltar vira pendência no site.</p><p class="dica">${listaPronta ? 'Pode fechar e continuar depois: a lista fica guardada neste navegador, neste aparelho, até você lançar, limpar ou sair.' : 'Este navegador não permite guardar a lista: lance antes de fechar a página.'}${toque ? '' : ' Também dá para arrastar mais pastas para cá.'}</p>${vagos ? `<div class="linha" style="margin:0"><label for="cgTodos">Sem pessoa identificada são de</label><select id="cgTodos">${optar([['', '— escolha —'], ...D.pessoas.filter(meu).map(p => [p.id, p.nome])], '')}</select></div>` : ''}</div>` + lote + desps + todosBt + paginas + (todos.slice(CG.pag * POR_PAG, (CG.pag + 1) * POR_PAG).map(d => cartao(d, indice.get(d))).join('') || vazio('Nenhum documento neste filtro.')) + paginas + fora;
 };
