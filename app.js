@@ -358,6 +358,12 @@ function listaReceitas(l, nada) {
   return `<div class="painel">${l.map(r => `<div class="item"><div class="c"><button class="abre" data-abrir="receitas:${r.id}">${esc(r.itens || r.tipo)}</button> ${tagVis(r)} ${r.pendencias.length || !naoAnexo(r) ? '' : '<span class="tag ok">Completa</span>'}<small>${esc(r.tipo)} de ${fmtData(r.data_emissao) || 'data não informada'}${r.profissional ? ' · ' + esc(r.profissional) : ''}${quem(r) ? ' · ' + esc(quem(r)) : ''}</small>
       ${r.valida_ate ? `<span class="tag ${r.valida_ate < hoje() ? '' : r.uso_continuo && diasAte(r.valida_ate) <= 30 ? 'warn' : 'info'}">${r.valida_ate < hoje() ? 'Não serve mais para novas compras' : 'Compre remédios até ' + fmtData(r.valida_ate)}</span>` : ''}${pd(r)}</div>${meu(r) ? `<div class="a">${ver(r.arquivo, 'Ver documento')}${editar('receitas', r)}</div>` : ''}</div>`).join('') || vazio(nada)}</div>`;
 }
+// tipo do anexo, tirado da descrição; vale o primeiro que combinar
+const GRUPOS_ANEXO = [['normas', 'Normas e manuais', /\bato \d|resolucao|portaria|instrucao normativa|\bmanual|cartilha/], ['imposto', 'Imposto e renda', /\birpf\b|imposto|contra ?cheque|\bccheque|informe de rendimento|despesas medicas/],
+  ['carteiras', 'Carteiras e vacinas', /carteira|vacina|tipo sanguineo|cartao/], ['plano', 'Plano e reembolso', /contrato|\bplano|\bpas\b|\bguia\b|autorizacao|reembolso|ipergs|unimed/],
+  ['clinicos', 'Laudos, atestados e exames', /atestado|laudo|exame|ecografia|ultrassom|tomografia|ressonancia|raio ?x|\b3d\b|weinmann|laborat/], ['alimentacao', 'Alimentação', /dieta|nutri|alime|cardapio|receitas funcionais/],
+  ['pessoais', 'Documentos pessoais', /certidao|identidade|\brg\b|\bcpf\b|\bcnh\b|passaporte|procuracao/], ['outros', 'Outros', /^/]];
+const grupoAnexo = r => { const t = norm(r.itens).replace(/[^a-z0-9]+/g, ' '); return GRUPOS_ANEXO.find(g => g[2].test(t))[0]; };
 const TELAS = {
   inicio() {
     const prox = D.agenda.filter(a => a.situacao === 'Agendado' && new Date(a.inicio) >= new Date(hoje() + 'T00:00') && doQuem(a)), dh = dosesHoje().filter(x => doQuem(x.m)), sd = semDespesa().filter(doQuem), ac = acabando().filter(doQuem), m = hoje().slice(5, 7);
@@ -405,7 +411,9 @@ const TELAS = {
       <div class="painel"><h3>Último valor de cada resultado</h3><div class="rolagem"><table><thead><tr><th>Resultado</th><th class="n">Último</th><th>Data</th><th>Referência</th></tr></thead><tbody>${nomes.map(n => { const x = h.get(n), p = x.pontos.at(-1); return `<tr><td><button class="abre" data-exame="${esc(n)}">${esc(x.nome)}</button></td><td class="n${foraRef(p) ? ' fora' : ''}">${esc(mostraValor(p))} ${esc(p.unidade || '')} ${seta(p)}</td><td>${fmtData(p.data)}</td><td>${esc(refTexto(p))}</td></tr>`; }).join('')}</tbody></table></div></div>`;
   },
   anexos() { // documentos só para consulta, de qualquer assunto
-    return `<div class="linha"><h2>Anexos</h2><span class="sp"></span><button class="btn primary" data-novo="anexo">+ Anexo</button></div><p class="dica">Documentos de qualquer assunto, guardados só para consulta.</p>${chipsQuem()}${listaReceitas(D.receitas.filter(r => !naoAnexo(r) && doQuem(r)), 'Nenhum anexo guardado.')}`;
+    const l = D.receitas.filter(r => !naoAnexo(r) && doQuem(r)), gs = GRUPOS_ANEXO.map(g => [...g, l.filter(r => grupoAnexo(r) === g[0])]).filter(g => g[3].length);
+    if (!gs.some(g => g[0] === V.grupo)) V.grupo = '';
+    return `<div class="linha"><h2>Anexos</h2><span class="sp"></span><button class="btn primary" data-novo="anexo">+ Anexo</button></div><p class="dica">Documentos de qualquer assunto, guardados só para consulta.</p>${chipsQuem()}${gs.length > 1 ? chips([['', `Todos (${l.length})`], ...gs.map(([k, n, , x]) => [k, `${n} (${x.length})`])], V.grupo, 'grupo') : ''}${gs.filter(g => !V.grupo || g[0] === V.grupo).map(([, n, , x]) => `<h3 style="margin:18px 0 8px">${n}</h3>${listaReceitas(x, '')}`).join('') || listaReceitas([], 'Nenhum anexo guardado.')}`;
   },
   ressarcimento() {
     const topo = `<div class="linha"><h2>Ressarcimento Salus</h2><span class="sp"></span><button class="btn" data-carga>Conferir pasta</button>${V.sub === 'receitas' ? '<button class="btn primary" data-novo="receitas">+ Receita</button>' : V.sub === 'resumo' ? '<button class="btn primary" data-novo="limites_salus">+ Limite mensal</button>' : '<button class="btn primary" data-novo="despesas">+ Despesa</button>'}</div>${chips([['despesas', 'Despesas'], ['receitas', 'Receitas'], ['resumo', 'Resumo do ano'], ['salus', 'Conferir com o Salus']], V.sub, 'sub')}`;
@@ -575,6 +583,7 @@ document.addEventListener('click', e => {
   if (s.naodesp) return naoEhDespesa(D.despesas.find(x => x.id === +s.naodesp));
   if (s.enviada) { const d = D.despesas.find(x => x.id === +s.enviada); return (async () => { if (d.pendencias.length && !await confirmar('Marcar mesmo com pendências?', `Falta resolver: ${d.pendencias.join('; ')}. O pedido pode ser indeferido.`, 'Marcar')) return; await tentar(async () => { await ok(sb.from('despesas').update({ situacao: 'Enviada', data_envio: hoje() }).eq('id', d.id)); await atualizar(); }); })(); }
   if (s.mes) { if (s.mes === '0') { V.mes = hoje().slice(0, 7); V.dia = hoje(); } else { const [y, m] = V.mes.split('-').map(Number); V.mes = isoLocal(new Date(y, m - 1 + +s.mes, 1)).slice(0, 7); } return desenhar(); }
+  if ('grupo' in s) { V.grupo = s.grupo; return desenhar(); }
   if ('quem' in s) { V.quem = s.quem; V.pessoaMed = V.pessoaEx = +s.quem || ''; return desenhar(); }
   if (s.juntar) { const p = pessoa(+s.juntar); return (async () => { if (await confirmar(`Compartilhar ${p.nome}?`, `${nomePar()} passa a ver a ficha, a agenda, os remédios, as medições e os exames de ${p.nome}, inclusive o que já foi lançado. Os dois poderão lançar.`, 'Compartilhar')) await tentar(async () => { await ok(sb.from('pessoas').update({ visibilidade: 'casal' }).eq('id', p.id).select().single()); await atualizar(); toast('Compartilhada.'); }); })(); }
   const troca = { dia: 'dia', tipomed: 'tipoMed', sub: 'sub', filtro: 'filtro', subex: 'subEx', exame: 'exame' }; for (const k in troca) if (k in s) { V[troca[k]] = s[k]; return desenhar(); }

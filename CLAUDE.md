@@ -12,7 +12,7 @@ Site estático (GitHub Pages) + Supabase (projeto `saude`). Responder e escrever
 - Desfazer o vínculo do casal volta tudo para "só eu" (gatilho `casal_mudou`).
 - Mudança no banco: novo arquivo numerado em `banco/`, incluído em `testes/base.mjs`, testado e só então aplicado.
 - Registro incompleto pode ser salvo; o que falta aparece como pendência, calculada no banco (`privado.pendencias_*`).
-- Anexos vários: tipo `Anexo` em `receitas` (`banco/008_anexos.sql`), só para guardar; não cobra dados de receita nem vale como receita de despesa. Fica na aba própria Anexos, fora do Ressarcimento: são documentos de qualquer assunto.
+- Anexos vários: tipo `Anexo` em `receitas` (`banco/008_anexos.sql`), só para guardar; não cobra dados de receita nem vale como receita de despesa. Fica na aba própria Anexos, fora do Ressarcimento: são documentos de qualquer assunto, separados por tipo pela descrição (`GRUPOS_ANEXO`).
 - Fotos e PDFs: bucket privado `documentos`, só o dono abre. Foto é reduzida no aparelho antes de enviar.
 - Cópia de segurança: sai de `ENT` e de `D`; tabela nova precisa entrar em `PLANILHAS` (`copia.js`). O lembrete aparece 7 dias depois da última cópia (`perfis.copia_em`).
 - Prompt do Vera Health: sem nomes; o texto é só copiado pelo usuário, nunca enviado pelo site.
