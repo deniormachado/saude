@@ -524,10 +524,13 @@ function lerResultados(t) {
 const examesDe = () => { if (!pessoa(+V.pessoaEx)) V.pessoaEx = D.pessoas[0]?.id ?? ''; return D.exames.filter(e => e.pessoa_id == V.pessoaEx); };
 // a mesma unidade escrita de outro jeito: mm3 e mm³, mcg e µg, e contagem por µL, que é igual a por mm³
 const unid = u => norm(u).replace(/³/g, '3').replace(/²/g, '2').replace(/μ/g, 'µ').replace(/^mcg/, 'µg').replace(/^(milhoes|mil)?\s*\/\s*µl$/, '$1/mm3');
+// o mesmo exame com outro nome, conforme o laboratório; o nome gravado não muda
+const MESMO_EXAME = [[/^testosterona( total)?$/, 'Testosterona total'], [/^(globulina ligadora de hormonios sexuais.*|shbg)$/, 'SHBG']];
+const nomeHist = s => { const n = String(s).replace(/\s*\*+\s*$/, ''); return MESMO_EXAME.find(m => m[0].test(norm(n)))?.[1] || n; };
 function historico(desde = '') { // junta os resultados pelo nome, do mais antigo para o mais recente
   const h = new Map(), porId = new Map(examesDe().filter(e => e.data >= desde).map(e => [e.id, e]));
   D.resultados.filter(r => porId.has(r.exame_id)).map(r => ({ ...r, unidade: r.unidade?.replace(/mm3/g, 'mm³').replace(/m2\b/g, 'm²'), data: porId.get(r.exame_id).data })).sort((a, b) => a.data.localeCompare(b.data) || a.id - b.id)
-    .forEach(r => { const k = norm(r.nome); if (!h.has(k)) h.set(k, { pontos: [] }); const s = h.get(k); s.nome = r.nome; s.pontos.push(r); if (r.unidade) { if (s.unidade && unid(s.unidade) !== unid(r.unidade)) s.mistura = true; s.unidade = r.unidade; } });
+    .forEach(r => { const nome = nomeHist(r.nome), k = norm(nome); if (!h.has(k)) h.set(k, { pontos: [] }); const s = h.get(k); s.nome = nome; s.pontos.push(r); if (r.unidade) { if (s.unidade && unid(s.unidade) !== unid(r.unidade)) s.mistura = true; s.unidade = r.unidade; } });
   return h;
 }
 function montarPrompt(o) {
