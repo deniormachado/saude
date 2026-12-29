@@ -18,7 +18,7 @@ export async function criar(dataFixa) {
     grant all on storage.objects to authenticated; grant usage on all sequences in schema storage to authenticated;
     create function storage.foldername(n text) returns text[] language sql immutable as $$ select (string_to_array(n,'/'))[1:array_length(string_to_array(n,'/'),1)-1] $$;
     create publication supabase_realtime;`);
-  for (const f of ['001_base.sql', '002_ressarcimento.sql', '003_exames.sql', '004_atalhos.sql', '005_auditoria.sql', '006_copia.sql', '007_crianca.sql', '008_anexos.sql', '009_tipo_anexo.sql']) await db.exec(readFileSync(new URL('../banco/' + f, import.meta.url), 'utf8'));
+  for (const f of ['001_base.sql', '002_ressarcimento.sql', '003_exames.sql', '004_atalhos.sql', '005_auditoria.sql', '006_copia.sql', '007_crianca.sql', '008_anexos.sql', '009_tipo_anexo.sql', '010_aviso_titular.sql']) await db.exec(readFileSync(new URL('../banco/' + f, import.meta.url), 'utf8'));
   // data fixa, para o resultado dos testes não mudar com o calendário
   if (dataFixa) await db.exec(`create or replace function privado.hoje() returns date language sql stable set search_path = '' as $$ select date '${dataFixa}' $$`);
   for (const [id, e] of Object.entries(EMAIL)) await db.query('insert into auth.users values ($1,$2)', [id, e]);

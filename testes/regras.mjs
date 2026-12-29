@@ -90,7 +90,7 @@ so('sem CPF', await desp({ receita_id: r1, cpf_ok: false }), /CPF/);
 so('sem arquivo', await desp({ receita_id: r1, comprovante_arquivo: null }), /Anexar/);
 so('recibo não serve para remédio', await desp({ receita_id: r1, comprovante_tipo: 'Receita Saúde' }), /Só vale nota/);
 const pn = (await um(ANA, `insert into pessoas(nome) values('Tia') returning id`)).id;
-so('não dependente', await desp({ pessoa_id: pn, receita_id: await rec({ pessoa_id: pn }) }), /não está como titular/);
+so('não dependente', await desp({ pessoa_id: pn, receita_id: await rec({ pessoa_id: pn }) }), /Falta informar na ficha de .* se é titular ou dependente/);
 so('pessoas diferentes', await desp({ receita_id: await rec({ pessoa_id: pn }) }), /pessoas diferentes/);
 limpo('consulta com Receita Saúde, sem receita médica', await desp({ categoria: 'Consulta médica', comprovante_tipo: 'Receita Saúde', servico_ok: true }));
 so('consulta sem especificar serviço', await desp({ categoria: 'Consulta médica' }), /especifica/);
