@@ -2,7 +2,7 @@
 // Carga inicial: lê os documentos de uma pasta do computador, identifica cada um, mostra o que falta e lança só o que o usuário mandar.
 // A leitura é feita no próprio aparelho. Nada é enviado antes de "Lançar".
 const LEITOR = { base: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/', arquivos: [['pdf.min.mjs', 'sha384-+0ti2moQlmLN7WZHE2RHIf5lV8hHxhxEalN0il3YZceG26fUPyOkR0hp9daxk1i7'], ['pdf.worker.min.mjs', 'sha384-ToeVvShCxKc6CEvhHeMt0Q8A06pSPDbAlngO9nokrDmh914gk/pYd0N7D0a4Lz2o']] };
-const CG = { docs: [], fora: [], andando: '', parar: false, filtro: 'todos', de: '', ate: '', pag: 0, abertos: new Set() };
+const CG = { docs: [], fora: [], andando: '', parar: false, filtro: 'todos', grupo: '', de: '', ate: '', pag: 0, abertos: new Set() };
 let leitor = null;
 const abrirLeitor = () => leitor ??= (async () => { // confere a assinatura dos arquivos antes de usar
   const [lib, trab] = await Promise.all(LEITOR.arquivos.map(async ([f, integrity]) => URL.createObjectURL(new Blob([await (await fetch(LEITOR.base + f, { integrity })).arrayBuffer()], { type: 'text/javascript' }))));
@@ -410,7 +410,13 @@ const FILTROS = [['todos', 'Todos', () => true], ['sangue', 'Exames de sangue', 
   ['semdata', 'Sem data', d => !!CAMPOS_CARGA[d.tipo] && !d.c.data], ['datadup', 'Data a confirmar', d => !!CAMPOS_CARGA[d.tipo] && !!d.c.data && ['texto', 'nome'].includes(d.dataDe)], ['nao', 'Não identificados', d => !d.tipo], ['copias', 'Cópias', d => !!d.copia], ['desp', 'Desprezados', d => !!d.desp]];
 const naFaixa = d => !CG.de && !CG.ate || !!d.c.data && (!CG.de || d.c.data >= CG.de) && (!CG.ate || d.c.data <= CG.ate); // com faixa escolhida, documento sem data fica de fora
 const noFiltro = (k, f) => d => f(d) && (k === 'desp' || !d.desp) && naFaixa(d); // desprezado só aparece no filtro dele
-const filtrados = () => { const f = FILTROS.find(x => x[0] === CG.filtro) || FILTROS[0]; return CG.docs.filter(noFiltro(f[0], f[2])); };
+const grupoCarga = d => grupoAnexo({ itens: d.c.descricao, grupo: d.c.grupo });
+const filtrados = (g = CG.grupo) => { const f = FILTROS.find(x => x[0] === CG.filtro) || FILTROS[0]; return CG.docs.filter(noFiltro(f[0], f[2])).filter(d => f[0] !== 'anexos' || !g || grupoCarga(d) === g); };
+const nomeFiltro = () => FILTROS.find(x => x[0] === CG.filtro)[1] + (CG.filtro === 'anexos' && CG.grupo ? ': ' + GRUPOS_ANEXO.find(g => g[0] === CG.grupo)[1] : '');
+function chipsGrupo() { // dentro de Anexos vários, um botão para cada tipo que existe na lista
+  if (CG.filtro !== 'anexos') return ''; const l = filtrados(''), gs = GRUPOS_ANEXO.map(([k, n]) => [k, n, l.filter(d => grupoCarga(d) === k).length]).filter(([k, , q]) => q || k === CG.grupo);
+  return gs.length > 1 || CG.grupo ? chips([['', `Todos os tipos (${l.length})`], ...gs.map(([k, n, q]) => [k, `${n} (${q})`])], CG.grupo, 'grupocg') : '';
+}
 const tamanho = l => { const m = l.reduce((s, d) => s + d.f.size, 0) / 1048576; return m < 1000 ? `${Math.max(1, Math.round(m))} MB` : `${fmtN(Math.round(m / 102.4) / 10)} GB`; };
 const prontos = () => filtrados().filter(d => d.tipo && d.tipo !== 'Não lançar' && !conferir(d)[0].length);
 const faltasHtml = d => { const [t, a] = conferir(d); return (t.length ? `<ul class="pend">${t.map(x => `<li><b>${esc(x)}</b> (obrigatório para lançar)</li>`).join('')}</ul>` : '') + (a.length ? `<ul class="pend">${a.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '') + (!t.length && !a.length && d.tipo !== 'Não lançar' ? '<span class="tag ok">Dados completos</span>' : ''); };
@@ -438,7 +444,7 @@ TELAS.carga = () => {
   const nDesp = CG.docs.filter(d => d.desp).length, desps = nDesp ? `<div class="painel"><div class="linha" style="margin:0"><div style="flex:1 1 260px"><b>${plural(nDesp, 'documento desprezado', 'documentos desprezados')}</b><p class="dica" style="margin:4px 0 0">${toque ? 'No computador, ponha' : 'O comando põe'} "${PREFIXO.trim()}" no começo do nome de cada arquivo, na pasta. As próximas leituras pulam esses arquivos. Para voltar atrás depois, tire o prefixo do nome.</p></div>${toque ? '' : '<button class="btn" data-comando>Copiar comando para renomear</button>'}</div></div>` : '';
   const todosBt = CG.filtro !== 'todos' && CG.filtro !== 'desp' && todos.length ? `<div class="linha"><button class="btn small" data-desp-todos>Desprezar todos deste filtro (${todos.length})</button></div>` : '';
   const vagos = todos.some(d => CAMPOS_CARGA[d.tipo] && !d.c.pessoa_id);
-  return topo + (velhos ? `<div class="aviso">${plural(velhos, 'documento foi lido', 'documentos foram lidos')} por uma versão anterior do site. Ler de novo completa o que falta, sem mudar o que já está preenchido. <button class="btn small" data-reler>Ler de novo</button></div>` : '') + chips(FILTROS.map(([k, r, f]) => [k, `${r} (${CG.docs.filter(noFiltro(k, f)).length})`]).filter(([k, r]) => k === 'todos' || k === CG.filtro || !r.endsWith(' (0)')), CG.filtro, 'filtrar') + `<div class="linha"><label for="cgDe">De</label><input type="date" id="cgDe" data-faixa="de" style="width:auto" value="${esc(CG.de)}"><label for="cgAte">até</label><input type="date" id="cgAte" data-faixa="ate" style="width:auto" value="${esc(CG.ate)}">${CG.de || CG.ate ? '<button class="btn small" data-sem-faixa>Todas as datas</button>' : ''}</div>` + (CG.de && CG.ate && CG.de > CG.ate ? '<div class="aviso">A data inicial é depois da final.</div>' : '') + `<div class="painel"><div class="linha" style="margin:0"><span id="cargaResumo">${resumoCarga()}</span><span class="sp"></span>${campo}<button class="btn" data-pasta-nova>Limpar lista</button><button class="btn" data-pasta>${toque ? 'Adicionar arquivos' : 'Adicionar pasta'}</button><button class="btn primary" data-lancar${prontos().length ? '' : ' disabled'}>Lançar ${prontos().length}</button></div>
+  return topo + (velhos ? `<div class="aviso">${plural(velhos, 'documento foi lido', 'documentos foram lidos')} por uma versão anterior do site. Ler de novo completa o que falta, sem mudar o que já está preenchido. <button class="btn small" data-reler>Ler de novo</button></div>` : '') + chips(FILTROS.map(([k, r, f]) => [k, `${r} (${CG.docs.filter(noFiltro(k, f)).length})`]).filter(([k, r]) => k === 'todos' || k === CG.filtro || !r.endsWith(' (0)')), CG.filtro, 'filtrar') + chipsGrupo() + `<div class="linha"><label for="cgDe">De</label><input type="date" id="cgDe" data-faixa="de" style="width:auto" value="${esc(CG.de)}"><label for="cgAte">até</label><input type="date" id="cgAte" data-faixa="ate" style="width:auto" value="${esc(CG.ate)}">${CG.de || CG.ate ? '<button class="btn small" data-sem-faixa>Todas as datas</button>' : ''}</div>` + (CG.de && CG.ate && CG.de > CG.ate ? '<div class="aviso">A data inicial é depois da final.</div>' : '') + `<div class="painel"><div class="linha" style="margin:0"><span id="cargaResumo">${resumoCarga()}</span><span class="sp"></span>${campo}<button class="btn" data-pasta-nova>Limpar lista</button><button class="btn" data-pasta>${toque ? 'Adicionar arquivos' : 'Adicionar pasta'}</button><button class="btn primary" data-lancar${prontos().length ? '' : ' disabled'}>Lançar ${prontos().length}</button></div>
     ${prontos().reduce((s, d) => s + d.f.size, 0) > 838860800 ? '<p class="dica"><b>Atenção:</b> o plano gratuito do Supabase guarda 1 GB de arquivos. Lance por partes, usando os filtros.</p>' : ''}
     <p class="dica">Confira cada um com o documento aberto: a leitura automática pode errar. O que ainda faltar vira pendência no site.</p><p class="dica">${listaPronta ? 'Pode fechar e continuar depois: a lista fica guardada neste navegador, neste aparelho, até você lançar, limpar ou sair.' : 'Este navegador não permite guardar a lista: lance antes de fechar a página.'}${toque ? '' : ' Também dá para arrastar mais pastas para cá.'}</p>${vagos ? `<div class="linha" style="margin:0"><label for="cgTodos">Sem pessoa identificada são de</label><select id="cgTodos">${optar([['', '— escolha —'], ...D.pessoas.filter(meu).map(p => [p.id, p.nome])], '')}</select></div>` : ''}</div>` + lote + desps + todosBt + paginas + (todos.slice(CG.pag * POR_PAG, (CG.pag + 1) * POR_PAG).map(d => cartao(d, indice.get(d))).join('') || vazio('Nenhum documento neste filtro.')) + paginas + fora;
 };
@@ -457,7 +463,7 @@ async function lancarDoc(d) {
   } catch (e) { await st.remove([p]); throw e; }
 }
 async function lancarTudo() {
-  const l = prontos(); if (CG.andando || !await confirmar(`Lançar ${plural(l.length, 'documento', 'documentos')}?`, `${CG.filtro === 'todos' ? '' : `Só o filtro "${FILTROS.find(x => x[0] === CG.filtro)[1]}". `}${CG.de || CG.ate ? `Datas${CG.de ? ' de ' + fmtData(CG.de) : ''}${CG.ate ? ' até ' + fmtData(CG.ate) : ''}. ` : ''}${tamanho(l)} no total. ` + 'Os arquivos serão guardados no site, visíveis só para você. O que faltar aparece como pendência.', 'Lançar')) return;
+  const l = prontos(); if (CG.andando || !await confirmar(`Lançar ${plural(l.length, 'documento', 'documentos')}?`, `${CG.filtro === 'todos' ? '' : `Só o filtro "${nomeFiltro()}". `}${CG.de || CG.ate ? `Datas${CG.de ? ' de ' + fmtData(CG.de) : ''}${CG.ate ? ' até ' + fmtData(CG.ate) : ''}. ` : ''}${tamanho(l)} no total. ` + 'Os arquivos serão guardados no site, visíveis só para você. O que faltar aparece como pendência.', 'Lançar')) return;
   let feitos = 0; const falhas = [], prontas = new Set(); CG.parar = false;
   for (const d of l) { if (CG.parar) break; andar(`Lançando ${feitos + falhas.length + 1} de ${l.length}`); try { if (!jaNoSite(d.h)) await lancarDoc(d); feitos++; prontas.add(d); } catch (e) { console.error(e); falhas.push(`${d.onde}: ${explicar(e)}`); } }
   CG.docs = CG.docs.filter(d => !prontas.has(d)); CG.andando = ''; await gravarLista(); await limparArquivos(); await tentar(carregar); desenhar(); toast(`${plural(feitos, 'lançado', 'lançados')}.${falhas.length ? ` ${plural(falhas.length, 'falhou', 'falharam')}.` : ''}`);
@@ -471,23 +477,25 @@ $('#tela').addEventListener('change', e => {
   const x = e.target; if (x.id === 'pasta' && x.files.length) return void lerPasta(x.files);
   if (x.dataset.faixa) { CG[x.dataset.faixa] = x.value; CG.pag = 0; return desenhar(); }
   if (x.id === 'cgTodos' && x.value) { filtrados().forEach(d => { if (!d.c.pessoa_id) d.c.pessoa_id = +x.value; }); guardarLista(); return desenhar(); }
+  if (x.dataset.k === 'grupo' && aba === 'carga' && CG.filtro === 'anexos') { const y = scrollY, id = x.id; desenhar(); scrollTo(0, y); if (id) $('#' + id)?.focus(); return; } // refaz as contas de cada tipo
   if (x.dataset.k === 'tipo_exame' && aba === 'carga') { const y = scrollY, id = x.id; desenhar(); scrollTo(0, y); $('#' + id)?.focus(); return; } // mostra ou esconde os resultados
   if ('tipo' in x.dataset && aba === 'carga') { const d = CG.docs[x.dataset.i], sg = x.value === 'Sangue'; d.tipo = sg ? 'Exame' : x.value; d.sangue = sg; d.c.titulo = tituloSangue(d.c.titulo || '', sg); if (sg) d.c.tipo_exame = 'Laboratorial'; guardarLista(); const y = scrollY; desenhar(); scrollTo(0, y); }
 });
 $('#tela').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;
   if ('pasta' in b.dataset) $('#pasta').click();
-  if ('pastaNova' in b.dataset && await confirmar('Limpar a lista?', 'O que ainda não foi lançado sai da lista. Os arquivos do computador não mudam.', 'Limpar')) { CG.docs = []; CG.fora = []; CG.filtro = 'todos'; CG.de = CG.ate = ''; CG.abertos.clear(); desenhar(); await gravarLista(); await limparArquivos(); }
+  if ('pastaNova' in b.dataset && await confirmar('Limpar a lista?', 'O que ainda não foi lançado sai da lista. Os arquivos do computador não mudam.', 'Limpar')) { CG.docs = []; CG.fora = []; CG.filtro = 'todos'; CG.grupo = CG.de = CG.ate = ''; CG.abertos.clear(); desenhar(); await gravarLista(); await limparArquivos(); }
   if ('parar' in b.dataset) { CG.parar = true; b.disabled = true; b.textContent = 'Parando…'; }
   if ('reler' in b.dataset) reler();
   if ('detalhes' in b.dataset) { CG.abertos.add(b.dataset.detalhes); const y = scrollY; desenhar(); scrollTo(0, y); }
   if ('semFaixa' in b.dataset) { CG.de = CG.ate = ''; CG.pag = 0; desenhar(); }
-  if ('filtrar' in b.dataset) { CG.filtro = b.dataset.filtrar; CG.pag = 0; desenhar(); }
+  if ('filtrar' in b.dataset) { CG.filtro = b.dataset.filtrar; CG.grupo = ''; CG.pag = 0; desenhar(); }
+  if ('grupocg' in b.dataset) { CG.grupo = b.dataset.grupocg; CG.pag = 0; desenhar(); }
   if ('pag' in b.dataset) { CG.pag += +b.dataset.pag; desenhar(); scrollTo(0, 0); }
   if ('prompt' in b.dataset) copiarPrompt(CG.docs[b.dataset.prompt]);
   if ('promptVarios' in b.dataset) copiarVarios();
   if ('desp' in b.dataset) { const d = CG.docs[b.dataset.desp], sim = !d.desp, y = scrollY; desprezar(d, sim); guardarLista(); desenhar(); scrollTo(0, y); toast(sim ? 'Desprezado. Está no filtro Desprezados.' : 'De volta à lista.'); }
-  if ('despTodos' in b.dataset) { const l = filtrados(); if (await confirmar(`Desprezar ${plural(l.length, 'documento', 'documentos')}?`, `Todos os do filtro "${FILTROS.find(x => x[0] === CG.filtro)[1]}"${CG.de || CG.ate ? ' na faixa de datas escolhida' : ''}, em todas as páginas. Os arquivos não são apagados, e dá para voltar atrás no filtro Desprezados.`, 'Desprezar')) { l.forEach(d => desprezar(d, true)); CG.filtro = 'todos'; CG.pag = 0; guardarLista(); desenhar(); } }
+  if ('despTodos' in b.dataset) { const l = filtrados(); if (await confirmar(`Desprezar ${plural(l.length, 'documento', 'documentos')}?`, `Todos os do filtro "${nomeFiltro()}"${CG.de || CG.ate ? ' na faixa de datas escolhida' : ''}, em todas as páginas. Os arquivos não são apagados, e dá para voltar atrás no filtro Desprezados.`, 'Desprezar')) { l.forEach(d => desprezar(d, true)); CG.filtro = 'todos'; CG.pag = 0; guardarLista(); desenhar(); } }
   if ('comando' in b.dataset) copiarComando();
   if ('md' in b.dataset) carregarMd(CG.docs[b.dataset.md]);
   if ('endereco' in b.dataset && await pedirEndereco(b.dataset.endereco)) desenhar();
