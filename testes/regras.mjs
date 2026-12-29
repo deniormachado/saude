@@ -86,6 +86,13 @@ so('uso contínuo vencido', await desp({ receita_id: await rec({ data_emissao: '
 so('nota antes da receita', await desp({ receita_id: await rec({ data_emissao: '2026-12-11' }) }), /anterior/);
 so('receita sem CRM', await desp({ receita_id: await rec({ registro: null }) }), /CRM/);
 so('nota com outros itens', await desp({ receita_id: r1, exclusiva_ok: false }), /só os medicamentos/);
+{ // o CPF é só do dono, mesmo com a ficha compartilhada
+  const p = (await um(ANA, `insert into pessoas(nome,visibilidade) values('Com CPF','casal') returning id`)).id, põe = (u, id, c = '52998224725') => q(u, 'insert into cpfs(pessoa_id,cpf) values($1,$2)', [id, c]); await põe(ANA, p);
+  t('dono lê o CPF', (await q(ANA, 'select * from cpfs')).length === 1); for (const u of [BETO, CAIO, INTRUSO]) t('ninguém mais lê o CPF', (await q(u, 'select * from cpfs')).length === 0); await erro('anônimo não lê CPF', q(null, 'select * from cpfs'), /permission denied/);
+  await erro('CPF em ficha alheia', põe(BETO, p), /foreign key|duplicate/); await erro('CPF em nome de outro', q(BETO, 'insert into cpfs(pessoa_id,cpf,dono) values($1,$2,$3)', [p, '52998224725', ANA]), /row-level security/); await erro('dois CPFs na ficha', põe(ANA, p), /duplicate/);
+  await q(BETO, `update cpfs set cpf='11144477735'`); await q(BETO, 'delete from cpfs'); t('outro não muda nem apaga o CPF', (await um(ANA, 'select cpf from cpfs')).cpf === '52998224725'); await erro('CPF com letra', q(ANA, `update cpfs set cpf='abc'`), /check constraint/);
+  await q(ANA, 'delete from pessoas where id=$1', [p]); t('CPF sai com a ficha', (await q(ANA, 'select * from cpfs')).length === 0);
+}
 so('sem CPF', await desp({ receita_id: r1, cpf_ok: false }), /CPF/);
 so('sem arquivo', await desp({ receita_id: r1, comprovante_arquivo: null }), /Anexar/);
 so('recibo não serve para remédio', await desp({ receita_id: r1, comprovante_tipo: 'Receita Saúde' }), /Só vale nota/);

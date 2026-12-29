@@ -50,7 +50,7 @@ async function lerFoto(f) {
   const b = await createImageBitmap(f), e = Math.min(1, 2400 / Math.max(b.width, b.height)), tela = document.createElement('canvas'); tela.width = b.width * e; tela.height = b.height * e;
   tela.getContext('2d').drawImage(b, 0, 0, tela.width, tela.height); b.close(); const t = await lerImagem(tela); tela.width = 0; return t;
 }
-const LEITURA = 3; // muda quando a leitura melhora: o que foi lido antes pode ser relido
+const LEITURA = 4; // muda quando a leitura melhora: o que foi lido antes pode ser relido
 async function lerDocumento(f, onde) {
   let texto = '', leu = '', img = false;
   try {
@@ -127,6 +127,7 @@ function acharResultados(texto) { // só linhas com nome, número e unidade conh
     return linhaRes(o);
   }).filter(Boolean).join('\n');
 }
+const pessoaDosCpfs = l => { const p = D.pessoas.filter(x => meu(x) && l.includes(cpfDe(x.id))); return p.length === 1 ? p[0].id : ''; };
 function acharPessoa(t) { // só quando o documento cita uma única pessoa cadastrada
   const l = D.pessoas.filter(meu).filter(p => { const n = norm(p.nome).replace(/\(.*?(\)|$)|[^a-z ]/g, ' ').trim().split(/ +/); return n[0] && new RegExp(n.length > 1 ? `\\b${n[0]}\\b[a-z ]{0,40}\\b${n.at(-1)}\\b` : `\\b${n[0]}\\b`).test(t); });
   return l.length === 1 ? l[0].id : '';
@@ -151,14 +152,14 @@ function extrair(texto, nome, onde = nome) {
   const firma = /raz[aã]o social[: ]+([^\n]{3,80})/i.exec(texto)?.[1] || linhas.find(l => /\b(LTDA|EIRELI|EPP|S\.?\/?A\.?)(?=[\s.,\-]|$)/.test(l)) || '';
   const num = /(?:nota fiscal|\bnf[sc]?-?e\b|danfe|recibo|n[uú]mero da nota)[^\d\n]{0,45}?(\d[\d.]*)(?![\d\/.,\-])/i.exec(texto)?.[1] || (id[1] === 'Receita Saúde' && /n[uú]mero[^\d\n]{0,20}(\d[\d.]*)(?![\d\/.,\-])/i.exec(texto)?.[1]) || '';
   const cat = id[2] || (/vacina|imuniza/.test(t) ? 'Vacina' : /psicoterap|psicolog/.test(t) ? 'Psicoterapia' : /farmacia|drogaria|medicamento/.test(t) ? 'Medicamento' : /laboratorio|analises clinicas|exames? laborator/.test(t) ? 'Exame laboratorial' : /consulta/.test(t) ? 'Consulta médica' : /hospital/.test(t) ? 'Serviço hospitalar' : '');
-  const pedido = linhas.findIndex(l => /solicito|requisi|solicita[cç][aã]o|pedido de exame/i.test(l));
+  const cpfs = acharCpfs(texto), pedido = linhas.findIndex(l => /solicito|requisi|solicita[cç][aã]o|pedido de exame/i.test(l));
   const itens = id[0] === 'Requisição' ? linhas.slice(pedido + 1, pedido + 9).filter(l => l && !/\bCR[MO]\b|\bDra?\b/.test(l)) : linhas.filter(l => /\b\d+([.,]\d+)?\s?(mg|mcg|g|ml|ui)\b|comprimido|c[aá]psula|gotas/i.test(l));
   return { tipo: id[0] || '', sangue, dataDe, marca: marcaDe(texto), c: {
-    pessoa_id: acharPessoa(t), data, descricao: titulo, titulo: tituloSangue(titulo, sangue),
+    pessoa_id: acharPessoa(t) || pessoaDosCpfs(cpfs), data, descricao: titulo, titulo: tituloSangue(titulo, sangue),
     comprovante_tipo: id[1] || '', categoria: cat, comprovante_numero: num.replace(/\.$/, ''), fornecedor: (firma.replace(/CNPJ.*$/i, '') || (id[1] === 'Receita Saúde' && prof?.[1]) || '').trim().slice(0, 80), valor: acharValor(t),
     profissional: prof ? prof[1].trim() : '', registro: reg ? `${reg[1]}${reg[2] || reg[4] ? '-' + (reg[2] || reg[4]) : ''} ${reg[3]}` : '', itens: itens.join('\n').slice(0, 600), uso_continuo: /uso continuo|tempo indeterminado/.test(t),
     tipo_exame: !sangue && IMAGEM.test(t || norm(titulo)) ? 'Imagem' : 'Laboratorial', laboratorio: acharLab(linhas), _res: id[0] === 'Exame' ? res : '' },
-    cpf: /\b\d{3}\.?\d{3}\.?\d{3}-\d{2}\b/.test(texto) };
+    cpf: cpfs.length > 0, cpfs };
 }
 
 // ---------- texto colado: transcrição feita por fora (por exemplo, por uma IA) ----------
@@ -205,7 +206,7 @@ function lerColado(texto, nome, onde) { // aceita texto simples, "nome; valor; u
 }
 function usarColado(d, texto) { // o que veio no texto vale mais que a leitura automática; pessoa e nome que já estavam ficam
   const x = lerColado(texto, d.f.name, d.onde), avisos = []; if (x.semRef) avisos.push(`${plural(x.semRef, 'referência não entendida', 'referências não entendidas')}`); if (x.pulados) avisos.push(`${plural(x.pulados, 'resultado ilegível ou repetido ficou de fora', 'resultados ilegíveis ou repetidos ficaram de fora')}`);
-  if (x.tipo) { d.tipo = x.tipo; d.sangue = x.sangue; delete d.copia; } if (x.c.data) d.dataDe = x.dataDe;
+  if (x.tipo) { d.tipo = x.tipo; d.sangue = x.sangue; delete d.copia; } if (x.c.data) d.dataDe = x.dataDe; if (x.cpfs.length) { d.cpfs = x.cpfs; d.cpf = true; }
   for (const k in x.c) if (x.c[k] && !(d.c[k] && ['pessoa_id', 'descricao', 'titulo'].includes(k))) d.c[k] = x.c[k]; d.c.titulo = tituloSangue(d.c.titulo || '', d.tipo === 'Exame' && d.sangue);
   d.leu = 'Preenchido com o texto colado: confira cada valor com o documento' + (avisos.length ? ' (' + avisos.join('; ') + ')' : ''); d.img = false; d.v = LEITURA; return x;
 }
@@ -459,7 +460,7 @@ async function terminarLeitura() {
 const antigos = () => CG.docs.filter(d => d.v !== LEITURA);
 async function reler() { // lista feita antes da leitura de imagens: completa o que falta, sem mudar o que já está preenchido
   if (CG.andando) return; const faltam = await emFila(antigos(), 'Lendo de novo', async d => {
-    const x = await lerDocumento(d.f, d.onde), igual = !d.tipo || d.tipo === x.tipo; d.leu = x.leu; d.img = x.img; d.v = x.v; if (!igual) return guardarLista(); d.tipo = x.tipo; d.sangue = x.sangue; d.marca = x.marca; d.cpf = x.cpf; if (!d.c.data) d.dataDe = x.dataDe;
+    const x = await lerDocumento(d.f, d.onde), igual = !d.tipo || d.tipo === x.tipo; d.leu = x.leu; d.img = x.img; d.v = x.v; if (!igual) return guardarLista(); d.tipo = x.tipo; d.sangue = x.sangue; d.marca = x.marca; d.cpf = x.cpf; d.cpfs = x.cpfs; if (!d.c.data) d.dataDe = x.dataDe;
     for (const k in x.c) if (!d.c[k] || k === 'titulo' && x.sangue) d.c[k] = k === 'titulo' ? tituloSangue(d.c.titulo || x.c.titulo, x.sangue) : x.c[k]; guardarLista();
   }); await terminarLeitura(); toast(faltam ? `Parei com ${faltam} por ler.` : 'Lista lida de novo.');
 }
@@ -482,12 +483,16 @@ const CAMPOS_CARGA = {
 };
 CAMPOS_CARGA.Anexo = [['grupo', 'Tipo do anexo', OPC_GRUPO], ['data', 'Data', 'date'], ['descricao', 'Descrição']];
 CAMPOS_CARGA.Laudo = CAMPOS_CARGA['Requisição'] = CAMPOS_CARGA.Receita;
+function avisoCpf(d) {
+  const { r, p } = conferirCpf(d.cpfs || [], d.c.pessoa_id); if (r === 'ok') return ''; if (r === 'outra') return `O documento traz o CPF de ${p.map(x => x.nome).join(' e ')}: confira para quem é`;
+  return r === 'nao' && d.cpfs ? `Não achei o CPF de ${pessoa(+d.c.pessoa_id).nome} no documento: o Salus exige` : !d.leu && !d.cpf ? 'Não achei CPF no documento: o Salus exige' : '';
+}
 function conferir(d) { // [impede lançar, só avisa]
   const c = d.c, T = [], A = [], s = (v, m, l = A) => { if (!String(v ?? '').trim()) l.push(m); }; if (!d.tipo) return [['Diga o que é este documento'], A]; if (d.tipo === 'Não lançar') return [T, A];
   s(c.pessoa_id, 'Falta para quem é', d.tipo === 'Exame' ? T : A);
   if (c.data && (d.dataDe === 'texto' || d.dataDe === 'nome')) A.push(d.dataDe === 'nome' ? 'Data tirada do nome do arquivo: confira' : 'Data achada sem dizer do que é: confira'); if (d.img && c.valor && d.tipo === 'Despesa') A.push('Valor lido da imagem: confira');
   if (d.tipo === 'Anexo') { s(c.descricao, 'Falta a descrição', T); return [T, A]; }
-  if (d.tipo === 'Despesa') { s(c.categoria, 'Escolha o tipo de despesa', T); s(c.descricao, 'Falta a descrição', T); const v = lerNum(c.valor); if (Number.isNaN(v) || v <= 0 && v !== null) T.push('Valor inválido'); s(c.comprovante_tipo, 'Falta dizer qual é o documento'); s(c.data, 'Falta a data'); s(c.valor, 'Falta o valor'); s(c.fornecedor, 'Falta quem emitiu'); if (c.comprovante_tipo !== 'Boleto ou extrato') { s(c.comprovante_numero, 'Falta o número'); if (!d.leu && !d.cpf) A.push('Não achei CPF no documento: o Salus exige'); }
+  if (d.tipo === 'Despesa') { s(c.categoria, 'Escolha o tipo de despesa', T); s(c.descricao, 'Falta a descrição', T); const v = lerNum(c.valor); if (Number.isNaN(v) || v <= 0 && v !== null) T.push('Valor inválido'); s(c.comprovante_tipo, 'Falta dizer qual é o documento'); s(c.data, 'Falta a data'); s(c.valor, 'Falta o valor'); s(c.fornecedor, 'Falta quem emitiu'); if (c.comprovante_tipo !== 'Boleto ou extrato') { s(c.comprovante_numero, 'Falta o número'); const f = avisoCpf(d); if (f) A.push(f); }
     if (c.data && hoje() > `${+c.data.slice(0, 4) + 1}-01-31`) A.push('Prazo do Salus já encerrado para esta data'); if (c.comprovante_numero && D.despesas.some(x => meu(x) && x.comprovante_numero === c.comprovante_numero && Number(x.valor) === v)) A.push('Parece já lançada: há despesa com o mesmo número e valor'); }
   else if (d.tipo === 'Exame') { s(c.titulo, 'Falta o nome', T); s(c.data, 'Falta a data', T); try { if (!lerResultados(c._res).length && !semNumeros(d)) A.push('Sem resultados: não entra no histórico'); } catch (e) { T.push(e.message); } }
   else { s(c.data, 'Falta a data de emissão'); s(c.profissional, 'Falta o profissional'); s(c.registro, 'Falta o CRM ou CRO'); s(c.itens, 'Falta o que foi prescrito'); }
@@ -537,13 +542,35 @@ TELAS.carga = () => {
     <p class="dica">Confira cada um com o documento aberto: a leitura automática pode errar. O que ainda faltar vira pendência no site.</p><p class="dica">${listaPronta ? 'Pode fechar e continuar depois: a lista fica guardada neste navegador, neste aparelho, até você lançar, limpar ou sair.' : 'Este navegador não permite guardar a lista: lance antes de fechar a página.'}${toque ? '' : ' Também dá para arrastar mais pastas para cá.'}</p>${vagos ? `<div class="linha" style="margin:0"><label for="cgTodos">Sem pessoa identificada são de</label><select id="cgTodos">${optar([['', '— escolha —'], ...D.pessoas.filter(meu).map(p => [p.id, p.nome])], '')}</select></div>` : ''}</div>` + lote + ren + desf + desps + todosBt + paginas + (todos.slice(CG.pag * POR_PAG, (CG.pag + 1) * POR_PAG).map(d => cartao(d, indice.get(d))).join('') || vazio('Nenhum documento neste filtro.')) + paginas + fora;
 };
 
+// ---------- conferir o CPF nas despesas já lançadas ----------
+// abre cada documento guardado e lê no aparelho; só marca quando acha o CPF da própria pessoa
+async function conferirCpfs() {
+  if (!D.cpfs.length) { ir('fichas'); return toast('Primeiro, preencha o CPF em cada ficha.'); } if (CG.andando) return toast('Espere a leitura da carga inicial terminar.');
+  const l = faltaCpf(), saida = []; if (!l.length) return; const j = janela('Conferir CPF', '<div data-cpf></div>', async (b, d, fim) => {
+    if (b.dataset.ver) return abrirArquivo(b.dataset.ver);
+    if (b.dataset.trocar) { const [id, p] = b.dataset.trocar.split('|'); b.disabled = true; await tentar(async () => { await ok(sb.from('despesas').update({ pessoa_id: +p, cpf_ok: true }).eq('id', +id).select().single()); await atualizar(); b.closest('.item').querySelector('small').textContent = `Agora é de ${pessoa(+p).nome}, com o CPF conferido.`; b.remove(); }); if (b.isConnected) b.disabled = false; }
+  });
+  try {
+    for (const [i, d] of l.entries()) {
+      if (!j.isConnected) break; $('[data-cpf]', j).innerHTML = vazio(`Lendo ${i + 1} de ${l.length}: ${esc(d.descricao)}`) + '<p class="dica">A leitura é feita no seu aparelho. Foto e documento digitalizado demoram mais.</p>';
+      try {
+        const b = await ok(sb.storage.from('documentos').download(d.comprovante_arquivo)), nome = d.comprovante_arquivo.split('/').at(-1), x = await lerDocumento(new File([b], nome, { type: b.type || TIPOS_ARQ[nome.split('.').pop()] }), nome), c = conferirCpf(x.cpfs, d.pessoa_id);
+        if (c.r === 'ok') await ok(sb.from('despesas').update({ cpf_ok: true }).eq('id', d.id).select().single()); saida.push([d, c]);
+      } catch (e) { console.warn(e); saida.push([d, { r: 'erro' }]); }
+    }
+  } finally { await fecharOcr(); await tentar(atualizar); }
+  if (!j.isConnected) return; const n = saida.filter(x => x[1].r === 'ok').length, diz = (d, c) => { const nome = esc(pessoa(d.pessoa_id)?.nome || '');
+    return c.r === 'ok' ? `CPF de ${nome} conferido.` : c.r === 'outra' ? `O documento traz o CPF de ${esc(c.p.map(p => p.nome).join(' e '))}${nome ? `, e a despesa está para ${nome}` : ''}.` : c.r === 'erro' ? 'Não consegui abrir o documento.' : !nome ? 'Falta informar para quem é.' : c.r === 'sem' ? `A ficha ${nome} está sem CPF.` : `Não achei o CPF de ${nome}. Se ele estiver no documento, marque em Completar.`; };
+  $('[data-cpf]', j).innerHTML = `<p style="margin-top:0"><b>${n} de ${saida.length} com o CPF conferido.</b></p>` + saida.map(([d, c]) => `<div class="item"><div class="c"><b>${esc(d.descricao)}</b><small>${diz(d, c)}</small></div><div class="a">${c.r === 'ok' ? '' : ver(d.comprovante_arquivo, 'Ver documento')}${c.r === 'outra' && c.p.length === 1 ? `<button class="btn small primary" data-trocar="${d.id}|${c.p[0].id}">Passar para ${esc(c.p[0].nome)}</button>` : ''}</div></div>`).join('');
+}
+
 // ---------- lançar ----------
 async function lancarDoc(d) {
   const c = d.c, n = v => String(v ?? '').trim() || null, pessoa_id = c.pessoa_id ? +c.pessoa_id : null, arq = await reduzirFoto(d.f); if (arq.size > 10485760) throw new Error('o arquivo passa de 10 MB');
   const p = `${eu}/${d.h}.${arq.type === 'image/jpeg' ? 'jpg' : arq.type.split('/')[1]}`, st = sb.storage.from('documentos'); // o nome vem do conteúdo: assim o site reconhece o que já foi lançado
   await st.remove([p]); await ok(st.upload(p, arq, { contentType: arq.type }));
   try {
-    if (d.tipo === 'Despesa') await ok(sb.from('despesas').insert({ pessoa_id, categoria: c.categoria, descricao: n(c.descricao), fornecedor: n(c.fornecedor), data_despesa: n(c.data), valor: lerNum(c.valor), comprovante_tipo: n(c.comprovante_tipo), comprovante_numero: n(c.comprovante_numero), comprovante_arquivo: p }).select().single());
+    if (d.tipo === 'Despesa') await ok(sb.from('despesas').insert({ pessoa_id, categoria: c.categoria, descricao: n(c.descricao), fornecedor: n(c.fornecedor), data_despesa: n(c.data), valor: lerNum(c.valor), comprovante_tipo: n(c.comprovante_tipo), comprovante_numero: n(c.comprovante_numero), comprovante_arquivo: p, cpf_ok: conferirCpf(d.cpfs || [], pessoa_id).r === 'ok' }).select().single());
     else if (d.tipo === 'Exame') { const rs = lerResultados(c._res), e = await ok(sb.from('exames').insert({ pessoa_id, titulo: n(c.titulo), tipo: c.tipo_exame || 'Outro', data: c.data, laboratorio: n(c.laboratorio), arquivo: p }).select().single());
       if (rs.length) try { await ok(sb.from('exame_resultados').insert(rs.map(r => ({ ...r, exame_id: e.id })))); } catch (x) { await sb.from('exames').delete().eq('id', e.id); throw x; } }
     else if (d.tipo === 'Anexo') await ok(sb.from('receitas').insert({ pessoa_id, tipo: 'Anexo', grupo: n(c.grupo), data_emissao: n(c.data), itens: n(c.descricao), arquivo: p }).select().single());

@@ -38,13 +38,23 @@ async function ok(p) { const { data, error } = await p; if (error) throw error; 
 async function tentar(f) { try { return await f(); } catch (e) { console.error(e); toast(explicar(e)); } }
 
 // ---------- estado ----------
-const D = { pessoas: [], agenda: [], medicamentos: [], doses: [], medicoes: [], receitas: [], despesas: [], limites: [], exames: [], resultados: [], perfis: [], casais: [] };
+const D = { pessoas: [], agenda: [], medicamentos: [], doses: [], medicoes: [], receitas: [], despesas: [], limites: [], exames: [], resultados: [], perfis: [], casais: [], cpfs: [] };
 let eu = null, email = '', admin = false, aba = 'inicio';
 const V = { mes: hoje().slice(0, 7), dia: hoje(), quem: '', tipoMed: 'Pressão', pessoaMed: '', sub: 'despesas', filtro: 'todas', ano: hoje().slice(0, 4), subEx: 'evolucao', pessoaEx: '', exame: '', busca: '', buscaTudo: '' };
 const meu = r => r.dono === eu;
 const casal = () => D.casais.find(c => c.status === 'ativo');
 const nomePar = () => D.perfis.find(p => p.id !== eu)?.nome || 'Cônjuge';
 const pessoa = id => D.pessoas.find(p => p.id === id);
+// ---------- CPF: fica em tabela própria, que só o dono lê ----------
+const soNum = s => String(s ?? '').replace(/\D/g, ''), fmtCpf = c => c ? c.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4') : '';
+const cpfValido = c => /^\d{11}$/.test(c) && !/^(\d)\1+$/.test(c) && [9, 10].every(n => { let s = 0; for (let i = 0; i < n; i++) s += c[i] * (n + 1 - i); return s * 10 % 11 % 10 === +c[n]; });
+const cpfDe = id => D.cpfs.find(c => c.pessoa_id === +id)?.cpf || '';
+const acharCpfs = t => [...new Set([...String(t).matchAll(/(?<![\d.\/-])\d{3}[ .,]{0,2}\d{3}[ .,]{0,2}\d{3}[ .\/–-]{0,3}\d{2}(?![\d\/]|[.-]\d)/g)].map(m => soNum(m[0])).filter(cpfValido))];
+function conferirCpf(cpfs, pessoa_id) { // ok: tem o da pessoa; outra: só o de outra ficha; nao: a ficha tem CPF e o documento não; sem: a ficha está sem CPF
+  const alvo = cpfDe(pessoa_id); if (alvo && cpfs.includes(alvo)) return { r: 'ok' };
+  const p = D.pessoas.filter(x => meu(x) && x.id !== +pessoa_id && cpfDe(x.id) && cpfs.includes(cpfDe(x.id))); return p.length ? { r: 'outra', p } : { r: alvo ? 'nao' : 'sem' };
+}
+const faltaCpf = () => pedidas().filter(d => !d.cpf_ok && d.comprovante_arquivo && !copart(d));
 const quem = r => pessoa(r.pessoa_id)?.nome || (meu(r) ? '' : nomePar());
 // criança: usa o login de quem a cadastrou; com a ficha compartilhada, os dois pais cuidam (o banco garante a mesma regra)
 const SEGUE = ['agenda', 'medicamentos', 'medicoes', 'exames'], CUIDA = ['agenda', 'medicamentos', 'medicoes']; // o que o cônjuge vê e o que também lança
@@ -60,7 +70,7 @@ async function carregar() {
   const r = await Promise.all([q('pessoas', 'id', true), q('agenda', 'inicio'), q('medicamentos', 'nome', true),
     ok(sb.from('doses').select('*').gte('data', isoLocal(corte)).order('id', { ascending: false }).limit(1000)),
     q('medicoes', 'medido_em'), q('receitas_conferidas', 'id'), q('despesas_conferidas', 'id'), q('limites_salus', 'desde'),
-    q('exames', 'data'), q('exame_resultados', 'id'), q('perfis', 'nome', true), q('casais', 'id')]);
+    q('exames', 'data'), q('exame_resultados', 'id'), q('perfis', 'nome', true), q('casais', 'id'), q('cpfs', 'id')]);
   Object.keys(D).forEach((k, i) => D[k] = r[i]);
   D.pessoas.sort((a, b) => meu(b) - meu(a)); D.agenda.reverse(); D.despesas.sort((a, b) => (b.data_despesa || '9').localeCompare(a.data_despesa || '9'));
 }
@@ -83,6 +93,7 @@ const ENT = {
     { c: 'crianca', r: 'É criança: usa este login, sem e-mail próprio. Com a ficha compartilhada, os dois pais veem e lançam a agenda, os remédios e as medições dela, e os dois veem os exames.', t: 'check', se: v => !['Eu', 'Cônjuge'].includes(v.parentesco) },
     { c: 'nascimento', r: 'Nascimento', t: 'date' }, { c: 'sexo', r: 'Sexo', t: 'sel', op: ['', 'Feminino', 'Masculino'], d: 'Usado nas referências dos exames.' },
     { c: 'salus', r: 'No Salus, esta pessoa é', t: 'sel', op: [['nao', 'Não está no meu auxílio-saúde'], ['titular', 'Titular'], ['dependente', 'Dependente']], d: 'Cônjuge que também recebe o auxílio-saúde não pode ser seu dependente.' },
+    { c: '_cpf', r: 'CPF', ph: '000.000.000-00', d: 'Só você vê, mesmo com a ficha compartilhada. O site usa para conferir as notas.' },
     { c: 'tipo_sanguineo', r: 'Tipo sanguíneo', t: 'sel', op: ['', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'] },
     { c: 'alergias', r: 'Alergias', t: 'area' }, { c: 'condicoes', r: 'Doenças e condições', t: 'area' }, { c: 'cirurgias', r: 'Cirurgias e internações', t: 'area' },
     { c: 'medicos', r: 'Médicos e telefones', t: 'area' }, { c: 'convenio', r: 'Convênio' }, { c: 'carteirinha', r: 'Número da carteirinha' },
@@ -131,10 +142,11 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar) {
   const E = ENT[ent], dono = !reg || meu(reg), cuida = dono || (CUIDA.includes(ent) && cuido(reg)), pode = cuida || ent === 'agenda';
   const minhas = D.pessoas.filter(p => meu(p) || (!reg && p.crianca && CUIDA.includes(ent))), v0 = reg ? { ...reg } : { pessoa_id: minhas[0]?.id, visibilidade: E.vis && casal() ? E.vis : 'eu', ...preset };
   if (ent === 'exames' && reg) v0._res = D.resultados.filter(r => r.exame_id === reg.id).sort((a, b) => a.id - b.id).map(linhaRes).join('\n');
+  if (ent === 'pessoas' && reg && dono) v0._cpf = fmtCpf(cpfDe(reg.id));
   const dlg = document.createElement('dialog'), id = 'f' + Math.random().toString(36).slice(2, 7);
   const campo = k => {
     if (k.s) return `<div class="sec"${k.sc ? ` data-c="${k.sc}"` : ''}>${k.s}</div>`;
-    if (!dono && ['pessoa_id', 'visibilidade'].includes(k.c)) return '';
+    if (!dono && ['pessoa_id', 'visibilidade', '_cpf'].includes(k.c)) return '';
     if (k.t === 'vis' && !casal() && v0.visibilidade !== 'casal') return '';
     const i = `${id}_${k.c}`, a = `id="${i}" name="${k.c}"${k.ph ? ` placeholder="${esc(k.ph)}"` : ''}`, v = v0[k.c] ?? (reg ? '' : k.pad ?? '');
     let h, cls = k.t === 'area' || k.cheio ? 'f full' : 'f';
@@ -195,7 +207,7 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar) {
   };
   form.onsubmit = e => { e.preventDefault(); $('[data-ok]', dlg)?.click(); };
   async function salvar() {
-    const v = ler(), o = {}, novos = [], velhos = []; let res = null;
+    const v = ler(), o = {}, novos = [], velhos = []; let res = null, cpf = null;
     const falha = (k, m) => { $(`[name="${k.c}"]`, form)?.focus(); throw new Error(m); };
     for (const k of E.campos) {
       if (k.s || !$(`[name="${k.c}"]`, form) || (k.t === 'vis' && segue(v))) continue;
@@ -204,6 +216,7 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar) {
       if (['date', 'dh', 'mes'].includes(k.t) && ($(`[name="${k.c}"]`, form).validity.badInput || (x && k.t !== 'mes' && !/^(19|20)\d\d-\d\d-\d\d(T|$)/.test(x)))) falha(k, `Data incompleta ou inválida em: ${nome}.`);
       if (k.req && !x) falha(k, `Preencha: ${nome}.`);
       if (k.c === '_res') { res = lerResultados(x); continue; }
+      if (k.c === '_cpf') { cpf = soNum(x); if (x && !cpfValido(cpf)) falha(k, 'CPF inválido: confira os números.'); const o = cpf && D.cpfs.find(c => c.cpf === cpf && c.pessoa_id !== reg?.id); if (o) falha(k, `Este CPF já está na ficha ${pessoa(o.pessoa_id)?.nome}.`); continue; }
       if (k.t === 'num') { x = lerNum(x); if (Number.isNaN(x)) falha(k, `Número inválido em: ${nome}.`); }
       else if (k.t === 'check') x = !!v[k.c];
       else if (k.t === 'dias') x = $$(`[name="${k.c}"]:checked`, form).map(c => Number(c.value));
@@ -218,6 +231,7 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar) {
       o[k.c] = x;
     }
     if (ent === 'despesas' && preset.agenda_id && !reg) o.agenda_id = preset.agenda_id;
+    if (ent === 'despesas' && reg?.cpf_ok && o.cpf_ok && (o.pessoa_id !== reg.pessoa_id || novos.some(([c]) => c === 'comprovante_arquivo'))) o.cpf_ok = false; // mudou a pessoa ou o documento: conferir de novo
     const enviados = [];
     let salvo;
     try {
@@ -226,6 +240,7 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar) {
       salvo = await ok(reg ? sb.from(ent).update(o).eq('id', reg.id).select().single() : sb.from(ent).insert(o).select().single());
     } catch (e) { if (enviados.length) await sb.storage.from('documentos').remove(enviados); throw e; }
     if (velhos.length) await sb.storage.from('documentos').remove(velhos);
+    if (cpf !== null && cpf !== (reg ? cpfDe(reg.id) : '')) { const tem = D.cpfs.find(c => c.pessoa_id === salvo.id), t = sb.from('cpfs'); await ok(!cpf ? t.delete().eq('id', tem.id) : tem ? t.update({ cpf }).eq('id', tem.id) : t.insert({ pessoa_id: salvo.id, cpf })); }
     if (res) { // grava os novos antes de tirar os antigos, para não perder nada se a conexão cair
       const antigos = reg ? D.resultados.filter(r => r.exame_id === reg.id).map(r => r.id) : [];
       if (res.length) await ok(sb.from('exame_resultados').insert(res.map(r => ({ ...r, exame_id: salvo.id }))));
@@ -462,6 +477,7 @@ const TELAS = {
     const F = { todas: () => 1, pend: d => pedidas().includes(d) && d.pendencias.length, prontas: d => meu(d) && d.situacao === 'A enviar' && !d.pendencias.length, andam: d => ['Enviada', 'Devolvida', 'Aprovada'].includes(d.situacao), pagas: d => d.situacao === 'Paga' };
     const q = k => D.despesas.filter(F[k]).length, cor = { 'A enviar': '', Enviada: 'info', Devolvida: 'warn', Aprovada: 'ok', Paga: 'ok', Indeferida: 'warn', 'Não pedir': '' };
     return topo + avisoPrazo() + chips([['todas', `Todas (${q('todas')})`], ['pend', `Com pendência (${q('pend')})`], ['prontas', `Prontas para enviar (${q('prontas')})`], ['andam', `No Salus (${q('andam')})`], ['pagas', `Pagas (${q('pagas')})`]], V.filtro, 'filtro')
+      + (faltaCpf().length ? `<div class="linha"><button class="btn small" data-confcpf>Conferir CPF nos documentos (${faltaCpf().length})</button></div>` : '')
       + `<div class="painel">${D.despesas.filter(F[V.filtro]).map(d => `<div class="item"><div class="c"><button class="abre" data-abrir="despesas:${d.id}">${esc(d.descricao)}</button> ${tagVis(d)} <span class="tag ${cor[d.situacao]}">${d.situacao}</span> ${d.situacao === 'A enviar' && !d.pendencias.length ? '<span class="tag ok">Completa</span>' : ''}
         <small>${esc(d.categoria)} · ${fmtData(d.data_despesa) || 'sem data'}${quem(d) ? ' · ' + esc(quem(d)) : ''}${d.fornecedor ? ' · ' + esc(d.fornecedor) : ''}</small>${pd(d)}</div><div class="a"><b>${d.valor ? fmtR$(d.valor) : ''}</b>${meu(d) ? ver(d.comprovante_arquivo, 'Ver documento') + ver(d.pagamento_arquivo, 'Ver pagamento') + editar('despesas', d) + (d.situacao === 'A enviar' && d.pendencias.length ? `<button class="btn small" data-naodesp="${d.id}">Não é despesa</button>` : '') : ''}${meu(d) && ['A enviar', 'Devolvida'].includes(d.situacao) ? `<button class="btn small${d.pendencias.length ? '' : ' primary'}" data-enviada="${d.id}">Marcar como enviada</button>` : ''}</div></div>`).join('') || vazio('Nada por aqui.')}</div>
       ${V.filtro === 'prontas' ? '<p class="dica"><b>Ao pedir:</b> um pedido para cada nota, junto com a receita dela, mesmo que a receita já tenha ido em outro pedido. O mês da despesa é o mês da nota.</p>' : ''}<p class="dica">O pedido é feito por você em <a href="https://apps.tjrs.jus.br/salus" target="_blank" rel="noopener">apps.tjrs.jus.br/salus</a>, menu Solicitações, Despesas extraordinárias. Este site só confere e organiza os documentos.</p>`;
@@ -469,7 +485,7 @@ const TELAS = {
   fichas() {
     const linha = (r, v) => v ? `<div><span class="lbl">${r}</span><div style="white-space:pre-wrap">${esc(v)}</div></div>` : '';
     return `<div class="linha"><h2>Fichas</h2><span class="sp"></span><button class="btn" data-novo="crianca">+ Criança</button><button class="btn primary" data-novo="pessoas">+ Ficha</button></div>${D.pessoas.map(p => `<div class="painel"><div class="linha"><h3 style="margin:0">${esc(p.nome)}</h3>${p.crianca ? '<span class="tag">Criança</span>' : ''}${tagVis(p)}<span class="tag">${{ titular: 'Titular no Salus', dependente: 'Dependente no Salus', nao: 'Fora do Salus' }[p.salus]}</span><span class="sp"></span><button class="btn small" data-abrir="pessoas:${p.id}">${meu(p) ? 'Alterar' : 'Ver'}</button></div>${meu(p) && p.crianca && !junta(p) && casal() ? `<div class="aviso info">Só você acompanha esta criança. <button class="btn small" data-juntar="${p.id}">Compartilhar com ${esc(nomePar())}</button></div>` : ''}
-      <div class="grid">${linha('Nascimento', p.nascimento && `${fmtData(p.nascimento)} (${idade(p.nascimento)} anos)`)}${linha('Tipo sanguíneo', p.tipo_sanguineo)}${linha('Alergias', p.alergias)}${linha('Doenças e condições', p.condicoes)}${linha('Cirurgias', p.cirurgias)}${linha('Médicos', p.medicos)}${linha('Convênio', [p.convenio, p.carteirinha].filter(Boolean).join(' · '))}${linha('Emergência', p.contato_emergencia)}
+      <div class="grid">${linha('Nascimento', p.nascimento && `${fmtData(p.nascimento)} (${idade(p.nascimento)} anos)`)}${meu(p) ? linha('CPF', fmtCpf(cpfDe(p.id))) : ''}${linha('Tipo sanguíneo', p.tipo_sanguineo)}${linha('Alergias', p.alergias)}${linha('Doenças e condições', p.condicoes)}${linha('Cirurgias', p.cirurgias)}${linha('Médicos', p.medicos)}${linha('Convênio', [p.convenio, p.carteirinha].filter(Boolean).join(' · '))}${linha('Emergência', p.contato_emergencia)}
       ${linha('Remédios em uso', D.medicamentos.filter(m => m.ativo && m.pessoa_id === p.id).map(m => [m.nome, m.dose].filter(Boolean).join(' ')).join(', '))}</div></div>`).join('')}`;
   },
 };
@@ -623,6 +639,7 @@ document.addEventListener('click', e => {
   if (s.desfaz) return tentar(async () => { await ok(sb.from('doses').delete().eq('id', +s.desfaz)); await atualizar(); });
   if (s.comprei) { const m = D.medicamentos.find(x => x.id === +s.comprei), d = janela(`Comprei ${m.nome}`, `<form class="linha"><input name="q" inputmode="decimal" required placeholder="Quantas unidades" aria-label="Quantas unidades" style="flex:1"><button class="btn primary">Somar ao estoque</button></form>`);
     $('form', d).onsubmit = ev => { ev.preventDefault(); tentar(async () => { const q = lerNum(ev.target.q.value); if (!(q > 0)) throw new Error('Informe a quantidade.'); await ok(sb.from('medicamentos').update({ estoque: Math.max(0, Number(m.estoque || 0)) + q }).eq('id', m.id)); d.remove(); await atualizar(); toast('Estoque atualizado. Lance a nota em Ressarcimento.'); }); }; return; }
+  if ('confcpf' in s) return conferirCpfs();
   if (s.naodesp) return naoEhDespesa(D.despesas.find(x => x.id === +s.naodesp));
   if (s.enviada) { const d = D.despesas.find(x => x.id === +s.enviada); return (async () => { if (d.pendencias.length && !await confirmar('Marcar mesmo com pendências?', `Falta resolver: ${d.pendencias.join('; ')}. O pedido pode ser indeferido.`, 'Marcar')) return; await tentar(async () => { await ok(sb.from('despesas').update({ situacao: 'Enviada', data_envio: hoje() }).eq('id', d.id)); await atualizar(); }); })(); }
   if (s.mes) { if (s.mes === '0') { V.mes = hoje().slice(0, 7); V.dia = hoje(); } else { const [y, m] = V.mes.split('-').map(Number); V.mes = isoLocal(new Date(y, m - 1 + +s.mes, 1)).slice(0, 7); } return desenhar(); }
