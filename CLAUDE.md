@@ -9,6 +9,7 @@ Site estático (GitHub Pages) + Supabase (projeto `saude`). Responder e escrever
 - A segurança fica no banco (RLS). A chave publicável pode ficar no código; `service_role`, `sb_secret_`, senhas e dados pessoais, nunca.
 - Tudo o que vem do banco passa por `esc()` antes de ir para a tela, inclusive horários e listas. A página tem uma política de segurança (`Content-Security-Policy` em `index.html`): biblioteca ou endereço novo precisa entrar nela.
 - Criança (`pessoas.crianca`): sem e-mail próprio; os registros ficam no login de quem a cadastrou. Com a ficha compartilhada, o cônjuge vê agenda, remédios, medições e exames (`SEGUE`) e lança os três primeiros e as doses (`CUIDA`); o banco repete a regra (`privado.cuido`, gatilhos em `banco/007_crianca.sql`). Documentos e ressarcimento são só do login dela.
+- Ficha com parentesco Cônjuge: "Compartilhar com" (`soEuDe`) passa de uma vez para `casal` as despesas, receitas, anexos e exames dela que estão só para quem lançou. O gatilho `carimbar` só aceita a troca feita pelo dono logado.
 - Desfazer o vínculo do casal volta tudo para "só eu" (gatilho `casal_mudou`).
 - Mudança no banco: novo arquivo numerado em `banco/`, incluído em `testes/base.mjs`, testado e só então aplicado.
 - Registro incompleto pode ser salvo; o que falta aparece como pendência, calculada no banco (`privado.pendencias_*`).
