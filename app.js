@@ -40,7 +40,7 @@ async function tentar(f) { try { return await f(); } catch (e) { console.error(e
 // ---------- estado ----------
 const D = { pessoas: [], agenda: [], medicamentos: [], doses: [], medicoes: [], receitas: [], despesas: [], limites: [], exames: [], resultados: [], perfis: [], casais: [] };
 let eu = null, email = '', admin = false, aba = 'inicio';
-const V = { mes: hoje().slice(0, 7), dia: hoje(), quem: '', tipoMed: 'Pressão', pessoaMed: '', sub: 'despesas', filtro: 'todas', ano: hoje().slice(0, 4), subEx: 'evolucao', pessoaEx: '', exame: '' };
+const V = { mes: hoje().slice(0, 7), dia: hoje(), quem: '', tipoMed: 'Pressão', pessoaMed: '', sub: 'despesas', filtro: 'todas', ano: hoje().slice(0, 4), subEx: 'evolucao', pessoaEx: '', exame: '', busca: '', buscaTudo: '' };
 const meu = r => r.dono === eu;
 const casal = () => D.casais.find(c => c.status === 'ativo');
 const nomePar = () => D.perfis.find(p => p.id !== eu)?.nome || 'Cônjuge';
@@ -308,7 +308,7 @@ const meusAtalhos = () => (D.perfis.find(p => p.id === eu)?.atalhos ?? PADRAO).f
 const listaQuem = () => [['', 'Todos'], ...(casal() || criancas().length ? [['eu', 'Meus']] : []), ...(casal() ? [['par', `De ${nomePar()}`]] : []), ...criancas().map(p => [String(p.id), p.nome])];
 const chipsQuem = () => { const l = listaQuem(); return l.length > 1 ? chips(l, V.quem, 'quem') : ''; };
 const doQuem = r => !V.quem || (V.quem === 'eu' ? meu(r) && !crianca(r) : V.quem === 'par' ? !meu(r) && !crianca(r) : r.pessoa_id === +V.quem);
-function ir(a, v = {}) { aba = a; Object.assign(V, v); desenhar(); scrollTo(0, 0); }
+function ir(a, v = {}) { aba = a; V.busca = V.buscaTudo = ''; $('#busca').value = ''; Object.assign(V, v); desenhar(); scrollTo(0, 0); }
 function novo(ent) {
   if (ent === 'anexo') return abrirForm('receitas', null, { tipo: 'Anexo', pessoa_id: D.pessoas.find(meu)?.id });
   if (ent === 'crianca') return abrirForm('pessoas', null, { parentesco: 'Filho(a)', crianca: true, visibilidade: casal() ? 'casal' : 'eu' });
@@ -337,8 +337,9 @@ function abrirAtalhos() {
 function desenhar() {
   if (!listaQuem().some(([k]) => k === V.quem)) V.quem = '';
   const n = comPend().length + D.receitas.filter(r => meu(r) && naoAnexo(r) && r.pendencias.length).length, conv = convites().length;
-  $('#abas').innerHTML = ABAS.map(([k, r]) => `<button data-aba="${k}" class="${k === aba ? 'on' : ''}"${k === aba ? ' aria-current="page"' : ''}>${r}${k === 'ressarcimento' && n ? `<span class="selo" title="Com pendência">${n}</span>` : ''}</button>`).join('');
+  $('#abas').innerHTML = ABAS.map(([k, r]) => `<button data-aba="${k}" class="${k === aba && !V.busca ? 'on' : ''}"${k === aba && !V.busca ? ' aria-current="page"' : ''}>${r}${k === 'ressarcimento' && n ? `<span class="selo" title="Com pendência">${n}</span>` : ''}</button>`).join('');
   $('#btnCasal').textContent = casal() ? `Casal: ${nomePar()}` : conv ? 'Casal (convite)' : 'Casal';
+  if (V.busca) { $('#tela').innerHTML = telaBusca(); return; }
   $('#tela').innerHTML = TELAS[aba](); depois[aba]?.();
 }
 const itemAgenda = a => `<div class="item"><div class="c"><button class="abre" data-abrir="agenda:${a.id}">${esc(a.titulo)}</button> ${tagVis(a)} ${a.situacao === 'Cancelado' ? '<span class="tag">Cancelado</span>' : a.situacao === 'Realizado' ? '<span class="tag ok">Realizado</span>' : ''}
@@ -364,6 +365,43 @@ const ver = (p, r) => p ? `<button class="btn small" data-ver="${esc(p)}">${r}</
 function listaReceitas(l, nada) {
   return `<div class="painel">${l.map(r => `<div class="item"><div class="c"><button class="abre" data-abrir="receitas:${r.id}">${esc(r.itens || r.tipo)}</button> ${tagVis(r)} ${r.pendencias.length || !naoAnexo(r) ? '' : '<span class="tag ok">Completa</span>'}<small>${esc(r.tipo)} de ${fmtData(r.data_emissao) || 'data não informada'}${r.profissional ? ' · ' + esc(r.profissional) : ''}${quem(r) ? ' · ' + esc(quem(r)) : ''}</small>
       ${r.valida_ate ? `<span class="tag ${r.valida_ate < hoje() ? '' : r.uso_continuo && diasAte(r.valida_ate) <= 30 ? 'warn' : 'info'}">${r.valida_ate < hoje() ? 'Não serve mais para novas compras' : 'Compre remédios até ' + fmtData(r.valida_ate)}</span>` : ''}${pd(r)}</div>${meu(r) ? `<div class="a">${ver(r.arquivo, 'Ver documento')}${editar('receitas', r)}</div>` : ''}</div>`).join('') || vazio(nada)}</div>`;
+}
+// ---------- pesquisa ----------
+// procura em todos os campos de texto, sem diferenciar maiúscula nem acento; precisa ter todas as palavras
+const BUSCA = [['pessoas', 'Fichas', 'nome'], ['exames', 'Exames', 'titulo', 'data'], ['receitas', 'Receitas e laudos', 'itens', 'data_emissao', naoAnexo], ['receitas', 'Anexos', 'itens', 'data_emissao', r => !naoAnexo(r)], ['despesas', 'Despesas', 'descricao', 'data_despesa'],
+  ['agenda', 'Agenda', 'titulo', 'inicio'], ['medicamentos', 'Remédios', 'nome'], ['medicoes', 'Medições', 'tipo', 'medido_em']];
+const palavras = q => norm(q).split(' ').filter(Boolean), combina = (grupo, campos, ps) => { const t = norm(grupo + ' | ' + campos.map(c => `${c[1]} ${c[2] || ''}`).join(' | ')); return ps.every(p => t.includes(p)); };
+function camposBusca(ent, r) { // [nome do campo, texto mostrado, outra forma de escrever]
+  const l = ENT[ent].campos.filter(k => k.c && !['file', 'vis', 'check'].includes(k.t) && k.c !== '_res' && k.c !== 'grupo').map(k => /R\$/.test(k.r) && r[k.c] != null ? [k.r, fmtR$(r[k.c]), exato(r[k.c])] : [k.r, celula(k, r, new Map())]);
+  if (ent === 'receitas' && !naoAnexo(r)) l.push(['Tipo do anexo', GRUPOS_ANEXO.find(g => g[0] === grupoAnexo(r))[1]]);
+  if (ent === 'exames') D.resultados.forEach(x => { if (x.exame_id === r.id) l.push(['Resultado', linhaRes(x)]); });
+  return l.filter(c => String(c[1] ?? '').trim());
+}
+function buscar(q) {
+  const ps = palavras(q); if (!ps.length) return [];
+  const gs = BUSCA.map(([ent, nome, tit, data, so]) => ({ ent, nome, itens: D[ent].filter(r => !so || so(r)).map(r => ({ r, campos: camposBusca(ent, r), titulo: r[tit] || r.tipo || 'Sem descrição', data: r[data] })).filter(x => combina(nome, x.campos, ps)) }));
+  gs.push({ ent: 'carga', nome: 'Carga inicial, ainda não lançados', itens: CG.docs.map((r, i) => ({ r, i, titulo: r.onde, data: r.c.data, campos: [['Arquivo', r.onde], ['Tipo', r.tipo], ['Para quem', pessoa(+r.c.pessoa_id)?.nome], ...Object.entries(r.c).filter(([k, v]) => typeof v === 'string' && !['pessoa_id', 'grupo', 'data'].includes(k)).map(([k, v]) => [(CAMPOS_CARGA[r.tipo] || []).find(c => c[0] === k)?.[1].split(':')[0] || 'Texto lido', v]), ['Data', fmtData(r.c.data)]].filter(c => c[1]) })).filter(x => combina('', x.campos, ps)) });
+  return gs.filter(g => g.itens.length);
+}
+function realce(texto, ps, largura = 140) { // trecho em volta do que foi achado, com o achado marcado
+  const cs = [...String(texto).replace(/\s+/g, ' ').trim()], pos = [], m = new Set(); let n = '', pri = Infinity;
+  cs.forEach((c, i) => { const x = c.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); for (let j = 0; j < x.length; j++) pos.push(i); n += x; });
+  ps.forEach(p => { for (let i = n.indexOf(p); i >= 0; i = n.indexOf(p, i + p.length)) { pri = Math.min(pri, pos[i]); for (let j = i; j < i + p.length; j++) m.add(pos[j]); } });
+  const de = cs.length > largura && pri < Infinity ? Math.max(0, pri - 40) : 0, ate = Math.min(cs.length, de + largura); let h = de ? '…' : '';
+  for (let i = de; i < ate;) { const on = m.has(i); let j = i; while (j < ate && m.has(j) === on) j++; const t = esc(cs.slice(i, j).join('')); h += on ? `<mark>${t}</mark>` : t; i = j; }
+  return h + (ate < cs.length ? '…' : '');
+}
+function telaBusca() {
+  const ps = palavras(V.busca), tudo = buscar(V.busca), soMeu = g => g.itens.filter(x => g.ent === 'carga' || meu(x.r)), conta = f => tudo.reduce((s, g) => s + f(g).length, 0), nMeu = conta(soMeu), nTudo = conta(g => g.itens), MAX = 50;
+  const gs = tudo.map(g => ({ ...g, itens: V.buscaTudo ? g.itens : soMeu(g) })).filter(g => g.itens.length);
+  const item = (g, x) => { const { r } = x, dona = quem(r), carga = g.ent === 'carga';
+    const onde = x.campos.filter(c => c[1] !== x.titulo && c[0] !== 'Para quem' && ps.some(p => norm(`${c[1]} ${c[2] || ''}`).includes(p)));
+    const nome = realce(x.titulo, ps), sub = [carga && (r.desp ? 'Desprezado' : r.tipo || 'Não identificado'), x.data && fmtData(String(x.data).length > 10 ? isoLocal(new Date(x.data)) : x.data), realce(carga ? pessoa(+r.c.pessoa_id)?.nome || '' : g.ent === 'pessoas' ? '' : dona, ps)].filter(Boolean).join(' · ');
+    return `<div class="item"><div class="c">${carga ? `<b style="overflow-wrap:anywhere">${nome}</b>` : `<button class="abre" data-abrir="${g.ent}:${r.id}">${nome}</button> ${tagVis(r)}`}<small>${sub}</small>${onde.slice(0, 3).map(c => `<small>${esc(c[0].replace(/[,(].*/, '').trim())}: ${realce(c[1], ps)}</small>`).join('')}${onde.length > 3 ? `<small>e mais ${plural(onde.length - 3, 'campo', 'campos')}</small>` : ''}</div>
+      <div class="a">${carga ? `<button class="btn small" data-olhar="${x.i}">Ver documento</button><button class="btn small" data-achar="${x.i}">Abrir na carga</button>` : `${meu(r) ? ver(r.arquivo || r.comprovante_arquivo, 'Ver documento') + ver(r.pagamento_arquivo, 'Ver pagamento') : ''}<button class="btn small" data-abrir="${g.ent}:${r.id}">Abrir</button>`}</div></div>`; };
+  return `<div class="linha"><h2>${plural(V.buscaTudo ? nTudo : nMeu, 'resultado', 'resultados')}</h2><span class="sp"></span><button class="btn small" data-limpa-busca>Limpar pesquisa</button></div>`
+    + (nTudo > nMeu ? chips([['', `Do meu usuário (${nMeu})`], ['1', `Com os do cônjuge (${nTudo})`]], V.buscaTudo, 'buscatudo') : '')
+    + (gs.map(g => `<div class="painel"><h3>${g.nome} (${g.itens.length})</h3>${g.itens.slice(0, MAX).map(x => item(g, x)).join('')}${g.itens.length > MAX ? `<p class="dica">Mostrando ${MAX} de ${g.itens.length}. Acrescente uma palavra para reduzir.</p>` : ''}</div>`).join('') || vazio('Nada encontrado. Tente só uma parte da palavra.'));
 }
 const TELAS = {
   inicio() {
@@ -569,6 +607,7 @@ document.addEventListener('click', e => {
     listaPronta = false; clearTimeout(esperaLista); if (eu) await esquecerLista(); await sb.auth.signOut({ scope: 'local' }); location.reload(); })();
   if (b.id === 'btnCasal' || 'casal' in s) return abrirCasal(); if (b.id === 'btnUsuarios') return abrirUsuarios();
   if (!b.closest('#telaApp')) return;
+  if ('limpaBusca' in s) return ir(aba); if ('buscatudo' in s) { V.buscaTudo = s.buscatudo; return desenhar(); }
   if (s.aba) return ir(s.aba); if ('carga' in s) return ir('carga'); if ('copia' in s) return abrirCopia();
   if (s.atalho) return ATALHOS[s.atalho][2]();
   if ('personalizar' in s) return abrirAtalhos();
@@ -590,6 +629,9 @@ document.addEventListener('click', e => {
   const troca = { dia: 'dia', tipomed: 'tipoMed', sub: 'sub', filtro: 'filtro', subex: 'subEx', exame: 'exame' }; for (const k in troca) if (k in s) { V[troca[k]] = s[k]; return desenhar(); }
 });
 document.addEventListener('change', e => { const m = { pessoaMed: 'pessoaMed', pessoaEx: 'pessoaEx', selExame: 'exame', ano: 'ano' }[e.target.id]; if (m) { V[m] = e.target.value; desenhar(); } });
+
+let esperaBusca; $('#busca').addEventListener('input', e => { clearTimeout(esperaBusca); esperaBusca = setTimeout(() => { V.busca = e.target.value.trim(); if (!V.busca) V.buscaTudo = ''; desenhar(); }, 200); });
+$('#busca').addEventListener('keydown', e => { if (e.key === 'Enter') e.target.blur(); }); // fecha o teclado do celular
 
 // ---------- entrada ----------
 const mostrar = id => ['telaLogin', 'telaSemAcesso', 'telaApp'].forEach(t => $('#' + t).classList.toggle('hidden', t !== id));

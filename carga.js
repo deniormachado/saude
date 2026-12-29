@@ -500,6 +500,9 @@ $('#tela').addEventListener('click', async e => {
   if ('md' in b.dataset) carregarMd(CG.docs[b.dataset.md]);
   if ('endereco' in b.dataset && await pedirEndereco(b.dataset.endereco)) desenhar();
   if ('colar' in b.dataset) abrirColar(CG.docs[b.dataset.colar]);
+  if ('achar' in b.dataset) { // vem da pesquisa: abre a lista já no documento
+    const d = CG.docs[b.dataset.achar]; CG.filtro = d.desp ? 'desp' : 'todos'; CG.grupo = CG.de = CG.ate = ''; CG.abertos.add(d.h); CG.pag = Math.max(0, Math.floor(filtrados().indexOf(d) / POR_PAG)); ir('carga');
+    $(`[data-faltas="${CG.docs.indexOf(d)}"]`)?.closest('.painel').scrollIntoView({ block: 'center' }); }
   if ('olhar' in b.dataset) { const u = URL.createObjectURL(CG.docs[b.dataset.olhar].f); window.open(u, '_blank', 'noopener'); setTimeout(() => URL.revokeObjectURL(u), 60000); }
   if ('lancar' in b.dataset) lancarTudo();
 });

@@ -33,6 +33,7 @@ header h1{font-size:17px;margin:0;flex:1;white-space:nowrap} header h1 i{font-st
 nav{display:flex;gap:2px;overflow-x:auto;padding:0 12px;background:var(--panel);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5;scrollbar-width:none}
 nav button{border:none;background:none;padding:11px 12px;cursor:pointer;color:var(--muted);font-weight:600;border-bottom:3px solid transparent;white-space:nowrap}
 nav button.on{color:var(--ink);border-bottom-color:var(--accent)}
+.busca{padding:0 16px 8px;background:var(--panel)} .busca input{width:100%;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg)} mark{background:var(--warn-bg);color:var(--warn);border-radius:3px}
 .selo{display:inline-block;min-width:18px;padding:0 5px;margin-left:5px;border-radius:99px;background:var(--warn-bg);color:var(--warn);font-size:12px;text-align:center}
 main{max-width:1100px;margin:0 auto;padding:16px}
 .btn{border:1px solid var(--line);background:var(--panel);padding:8px 14px;border-radius:8px;cursor:pointer;white-space:nowrap}
@@ -131,6 +132,7 @@ dialog[open]{display:flex;flex-direction:column} dialog::backdrop{background:rgb
 <div id="telaApp" class="hidden">
   <header><h1><i>Controle de </i><span>Saúde</span></h1><span class="who" id="quem"></span>
     <button class="btn small" id="btnCasal">Casal</button><button class="btn small hidden" id="btnUsuarios">Usuários</button><button class="btn small" data-sair>Sair</button></header>
+  <div class="busca"><input id="busca" type="search" placeholder="Pesquisar em tudo: nome, exame, remédio…" aria-label="Pesquisar em tudo" autocomplete="off" enterkeyhint="search"></div>
   <nav id="abas"></nav>
   <main id="tela"></main>
 </div>
