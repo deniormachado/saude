@@ -93,7 +93,7 @@ const ENT = {
     { c: 'tipo', r: 'O que foi medido', t: 'sel', op: ['Pressão', 'Glicose', 'Peso', 'Temperatura', 'Batimentos', 'Saturação'] }, PES,
     { c: 'valor', r: 'Valor (na pressão, a máxima)', t: 'num', req: 1 }, { c: 'valor2', r: 'Mínima', t: 'num', req: 1, se: v => v.tipo === 'Pressão' }, { c: 'medido_em', r: 'Quando', t: 'dh', req: 1 }, OBS, VIS] },
   receitas: { nome: 'receita', view: 'receitas_conferidas', campos: [
-    { c: 'tipo', r: 'Documento', t: 'sel', op: ['Receita', 'Laudo', 'Requisição', ['Anexo', 'Anexo (outro documento)']] }, PES, { c: 'data_emissao', r: 'Data de emissão', t: 'date' }, { c: 'profissional', r: 'Profissional', se: naoAnexo },
+    { c: 'tipo', r: 'Documento', t: 'sel', op: ['Receita', 'Laudo', 'Requisição', ['Anexo', 'Anexo (qualquer documento)']] }, PES, { c: 'data_emissao', r: 'Data de emissão', t: 'date' }, { c: 'profissional', r: 'Profissional', se: naoAnexo },
     { c: 'registro', r: 'CRM ou CRO', se: naoAnexo }, { c: 'itens', r: 'O que foi prescrito, ou descrição do anexo', t: 'area', ph: 'Remédios, vacina, exame ou procedimento' }, { c: 'arquivo', r: 'Foto ou PDF', t: 'file' },
     { s: 'Conferir no documento', sc: '_conferir', se: naoAnexo }, { c: 'em_nome_ok', r: 'Está em nome do paciente', t: 'check', se: naoAnexo }, { c: 'legivel_ok', r: 'Data e nomes estão legíveis', t: 'check', se: naoAnexo },
     { c: 'uso_continuo', r: 'Indica expressamente uso contínuo ou por tempo indeterminado (vale 12 meses)', t: 'check', se: naoAnexo }, OBS, VIS] },
@@ -151,8 +151,8 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar) {
     }
     return `<div class="${cls}" data-c="${k.c}"><label for="${i}">${k.r}${k.req ? ' *' : ''}</label>${h}${k.d ? `<div class="dica">${k.d}</div>` : ''}</div>`;
   };
-  const novo = E.fem === 0 ? 'Novo' : 'Nova';
-  dlg.innerHTML = `<div class="dhead"><h2>${reg ? E.nome[0].toUpperCase() + E.nome.slice(1) : novo + ' ' + E.nome}</h2><button class="x" type="button" data-x aria-label="Fechar">×</button></div>
+  const rotulo = ent === 'receitas' && v0.tipo === 'Anexo' ? 'anexo' : E.nome, novo = E.fem === 0 || rotulo === 'anexo' ? 'Novo' : 'Nova';
+  dlg.innerHTML = `<div class="dhead"><h2>${reg ? rotulo[0].toUpperCase() + rotulo.slice(1) : novo + ' ' + rotulo}</h2><button class="x" type="button" data-x aria-label="Fechar">×</button></div>
     <div class="dbody">${reg ? listaPend(reg) : ''}<form class="grid" id="${id}" autocomplete="off" novalidate>${E.campos.map(campo).join('')}</form></div>
     <div class="dfoot">${reg && cuida ? '<button class="btn danger" type="button" data-del>Excluir</button>' : ''}
       ${reg && ent === 'agenda' ? '<button class="btn" type="button" data-ics>Pôr no celular</button>' : ''}<div class="sp"></div>
@@ -180,7 +180,7 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar) {
     if ('foto' in b.dataset) return $(`[data-camera="${b.dataset.foto}"]`, form).click();
     if ('ics' in b.dataset) return baixarIcs(reg);
     if ('novarec' in b.dataset) return abrirForm('receitas', null, { pessoa_id: Number(ler().pessoa_id) || minhas[0]?.id, itens: ler().descricao }, r => { $('[name=receita_id]', form).innerHTML = opReceitas(r.id); sujo = true; });
-    if ('del' in b.dataset) { if (await confirmar(`Excluir ${E.nome}?`, 'Não dá para desfazer.')) await tentar(async () => {
+    if ('del' in b.dataset) { if (await confirmar(`Excluir ${rotulo}?`, 'Não dá para desfazer.')) await tentar(async () => {
       await ok(sb.from(ent).delete().eq('id', reg.id));
       const arqs = E.campos.filter(k => k.t === 'file' && reg[k.c]).map(k => reg[k.c]); if (arqs.length) await sb.storage.from('documentos').remove(arqs);
       await fechar(true); await atualizar(); toast('Excluído.'); }); return; }
@@ -267,7 +267,7 @@ async function abrirArquivo(p) {
 const listaPend = r => (r.pendencias?.length ? `<ul class="pend">${r.pendencias.map(p => `<li>${esc(p)}</li>`).join('')}</ul>` : '') + (r.avisos?.length ? `<ul class="pend info">${r.avisos.map(p => `<li>${esc(p)}</li>`).join('')}</ul>` : '');
 
 // ---------- telas ----------
-const ABAS = [['inicio', 'Início'], ['agenda', 'Agenda'], ['remedios', 'Remédios'], ['medicoes', 'Medições'], ['exames', 'Exames'], ['ressarcimento', 'Ressarcimento'], ['fichas', 'Fichas']];
+const ABAS = [['inicio', 'Início'], ['agenda', 'Agenda'], ['remedios', 'Remédios'], ['medicoes', 'Medições'], ['exames', 'Exames'], ['anexos', 'Anexos'], ['ressarcimento', 'Ressarcimento'], ['fichas', 'Fichas']];
 const pedidas = () => D.despesas.filter(d => meu(d) && !['Não pedir', 'Indeferida', 'Paga', 'Aprovada'].includes(d.situacao));
 const comPend = () => pedidas().filter(d => d.pendencias.length);
 const semDespesa = () => D.agenda.filter(a => meu(a) && a.situacao !== 'Cancelado' && a.tipo !== 'Outro' && new Date(a.inicio) < new Date() && isoLocal(new Date(a.inicio)) >= '2026-10-01' && !D.despesas.some(d => d.agenda_id === a.id));
@@ -292,6 +292,7 @@ const ATALHOS = {
   resumo: ['Resumo do ano', '<path d="M4 21V10M10 21V4M16 21v-8M21 21H3"/>', () => ir('ressarcimento', { sub: 'resumo' })],
   carga: ['Conferir pasta', '<path d="M3 6a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="m9 13.5 2 2 4-4"/>', () => ir('carga')],
   copia: ['Baixar cópia', '<path d="M12 3v11M7.5 10l4.5 4.5 4.5-4.5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>', () => abrirCopia()],
+  anexos: ['Ver anexos', '<path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.3 3.3 0 0 1 4.7 4.7l-8.4 8.4a1.7 1.7 0 0 1-2.4-2.4L14.5 7"/>', () => ir('anexos')],
   ficha: ['Ver fichas', '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>', () => ir('fichas')],
 };
 const PADRAO = ['tomar', 'compromisso', 'medicao', 'despesa', 'pendencias', 'exame'];
@@ -328,7 +329,7 @@ function abrirAtalhos() {
 }
 function desenhar() {
   if (!listaQuem().some(([k]) => k === V.quem)) V.quem = '';
-  const n = comPend().length + D.receitas.filter(r => meu(r) && r.pendencias.length).length, conv = convites().length;
+  const n = comPend().length + D.receitas.filter(r => meu(r) && naoAnexo(r) && r.pendencias.length).length, conv = convites().length;
   $('#abas').innerHTML = ABAS.map(([k, r]) => `<button data-aba="${k}" class="${k === aba ? 'on' : ''}"${k === aba ? ' aria-current="page"' : ''}>${r}${k === 'ressarcimento' && n ? `<span class="selo" title="Com pendência">${n}</span>` : ''}</button>`).join('');
   $('#btnCasal').textContent = casal() ? `Casal: ${nomePar()}` : conv ? 'Casal (convite)' : 'Casal';
   $('#tela').innerHTML = TELAS[aba](); depois[aba]?.();
@@ -349,6 +350,13 @@ function avisoPrazo() {
   const l = pedidas().filter(d => ['A enviar', 'Devolvida'].includes(d.situacao) && d.prazo && diasAte(d.prazo) >= 0).sort((a, b) => a.prazo.localeCompare(b.prazo));
   if (!l.length) return ''; const n = diasAte(l[0].prazo), q = l.filter(d => d.prazo === l[0].prazo);
   return `<div class="aviso${n > 60 ? ' info' : ''}"><b>${plural(q.length, 'despesa', 'despesas')} de ${Number(l[0].prazo.slice(0, 4)) - 1} a enviar ao Salus até ${fmtData(l[0].prazo)}</b> (${n === 0 ? 'é hoje' : 'faltam ' + plural(n, 'dia', 'dias')}). Total: ${fmtR$(q.reduce((s, d) => s + Number(d.valor || 0), 0))}.</div>`;
+}
+// linhas usadas em Receitas, Anexos e Despesas
+const pd = r => r.pendencias.length || r.avisos?.length ? `<details class="pd"><summary>${r.pendencias.length ? plural(r.pendencias.length, 'pendência', 'pendências') : 'Aviso'}</summary>${listaPend(r)}</details>` : '';
+const ver = (p, r) => p ? `<button class="btn small" data-ver="${esc(p)}">${r}</button>` : '', editar = (ent, r) => `<button class="btn small${r.pendencias.length ? ' primary' : ''}" data-abrir="${ent}:${r.id}">${r.pendencias.length ? 'Completar' : 'Alterar'}</button>`; // só para o dono: o arquivo não abre para mais ninguém
+function listaReceitas(l, nada) {
+  return `<div class="painel">${l.map(r => `<div class="item"><div class="c"><button class="abre" data-abrir="receitas:${r.id}">${esc(r.itens || r.tipo)}</button> ${tagVis(r)} ${r.pendencias.length || !naoAnexo(r) ? '' : '<span class="tag ok">Completa</span>'}<small>${esc(r.tipo)} de ${fmtData(r.data_emissao) || 'data não informada'}${r.profissional ? ' · ' + esc(r.profissional) : ''}${quem(r) ? ' · ' + esc(quem(r)) : ''}</small>
+      ${r.valida_ate ? `<span class="tag ${r.valida_ate < hoje() ? '' : r.uso_continuo && diasAte(r.valida_ate) <= 30 ? 'warn' : 'info'}">${r.valida_ate < hoje() ? 'Não serve mais para novas compras' : 'Compre remédios até ' + fmtData(r.valida_ate)}</span>` : ''}${pd(r)}</div>${meu(r) ? `<div class="a">${ver(r.arquivo, 'Ver documento')}${editar('receitas', r)}</div>` : ''}</div>`).join('') || vazio(nada)}</div>`;
 }
 const TELAS = {
   inicio() {
@@ -396,13 +404,13 @@ const TELAS = {
         return `<tr><td>${fmtData(p.data)}</td><td class="n${foraRef(p) ? ' fora' : ''}">${esc(mostraValor(p))} ${seta(p)}</td><td class="n">${dif == null ? '' : (dif > 0 ? '+' : '') + fmtN(dif)}</td><td>${esc(refTexto(p))}</td></tr>`; }).join('')}</tbody></table></div></div>
       <div class="painel"><h3>Último valor de cada resultado</h3><div class="rolagem"><table><thead><tr><th>Resultado</th><th class="n">Último</th><th>Data</th><th>Referência</th></tr></thead><tbody>${nomes.map(n => { const x = h.get(n), p = x.pontos.at(-1); return `<tr><td><button class="abre" data-exame="${esc(n)}">${esc(x.nome)}</button></td><td class="n${foraRef(p) ? ' fora' : ''}">${esc(mostraValor(p))} ${esc(p.unidade || '')} ${seta(p)}</td><td>${fmtData(p.data)}</td><td>${esc(refTexto(p))}</td></tr>`; }).join('')}</tbody></table></div></div>`;
   },
+  anexos() { // documentos só para consulta, de qualquer assunto
+    return `<div class="linha"><h2>Anexos</h2><span class="sp"></span><button class="btn primary" data-novo="anexo">+ Anexo</button></div><p class="dica">Documentos de qualquer assunto, guardados só para consulta.</p>${chipsQuem()}${listaReceitas(D.receitas.filter(r => !naoAnexo(r) && doQuem(r)), 'Nenhum anexo guardado.')}`;
+  },
   ressarcimento() {
-    const topo = `<div class="linha"><h2>Ressarcimento Salus</h2><span class="sp"></span><button class="btn" data-carga>Conferir pasta</button>${V.sub === 'receitas' ? '<button class="btn primary" data-novo="receitas">+ Receita</button>' : V.sub === 'anexos' ? '<button class="btn primary" data-novo="anexo">+ Anexo</button>' : V.sub === 'resumo' ? '<button class="btn primary" data-novo="limites_salus">+ Limite mensal</button>' : '<button class="btn primary" data-novo="despesas">+ Despesa</button>'}</div>${chips([['despesas', 'Despesas'], ['receitas', 'Receitas'], ['anexos', 'Anexos'], ['resumo', 'Resumo do ano'], ['salus', 'Conferir com o Salus']], V.sub, 'sub')}`;
+    const topo = `<div class="linha"><h2>Ressarcimento Salus</h2><span class="sp"></span><button class="btn" data-carga>Conferir pasta</button>${V.sub === 'receitas' ? '<button class="btn primary" data-novo="receitas">+ Receita</button>' : V.sub === 'resumo' ? '<button class="btn primary" data-novo="limites_salus">+ Limite mensal</button>' : '<button class="btn primary" data-novo="despesas">+ Despesa</button>'}</div>${chips([['despesas', 'Despesas'], ['receitas', 'Receitas'], ['resumo', 'Resumo do ano'], ['salus', 'Conferir com o Salus']], V.sub, 'sub')}`;
     if (V.sub === 'salus') return topo + telaSalus();
-    const pd = r => r.pendencias.length || r.avisos?.length ? `<details class="pd"><summary>${r.pendencias.length ? plural(r.pendencias.length, 'pendência', 'pendências') : 'Aviso'}</summary>${listaPend(r)}</details>` : '';
-    const ver = (p, r) => p ? `<button class="btn small" data-ver="${esc(p)}">${r}</button>` : '', editar = (ent, r) => `<button class="btn small${r.pendencias.length ? ' primary' : ''}" data-abrir="${ent}:${r.id}">${r.pendencias.length ? 'Completar' : 'Alterar'}</button>`; // só para o dono: o arquivo não abre para mais ninguém
-    if (V.sub === 'receitas' || V.sub === 'anexos') return topo + `<div class="painel">${D.receitas.filter(r => naoAnexo(r) === (V.sub === 'receitas')).map(r => `<div class="item"><div class="c"><button class="abre" data-abrir="receitas:${r.id}">${esc(r.itens || r.tipo)}</button> ${tagVis(r)} ${r.pendencias.length || !naoAnexo(r) ? '' : '<span class="tag ok">Completa</span>'}<small>${esc(r.tipo)} de ${fmtData(r.data_emissao) || 'data não informada'}${r.profissional ? ' · ' + esc(r.profissional) : ''}${quem(r) ? ' · ' + esc(quem(r)) : ''}</small>
-      ${r.valida_ate ? `<span class="tag ${r.valida_ate < hoje() ? '' : r.uso_continuo && diasAte(r.valida_ate) <= 30 ? 'warn' : 'info'}">${r.valida_ate < hoje() ? 'Não serve mais para novas compras' : 'Compre remédios até ' + fmtData(r.valida_ate)}</span>` : ''}${pd(r)}</div>${meu(r) ? `<div class="a">${ver(r.arquivo, 'Ver documento')}${editar('receitas', r)}</div>` : ''}</div>`).join('') || vazio(V.sub === 'anexos' ? 'Nenhum anexo guardado.' : 'Nenhuma receita cadastrada.')}</div>`;
+    if (V.sub === 'receitas') return topo + listaReceitas(D.receitas.filter(naoAnexo), 'Nenhuma receita cadastrada.');
     if (V.sub === 'resumo') return topo + resumoAno();
     const F = { todas: () => 1, pend: d => pedidas().includes(d) && d.pendencias.length, prontas: d => meu(d) && d.situacao === 'A enviar' && !d.pendencias.length, andam: d => ['Enviada', 'Devolvida', 'Aprovada'].includes(d.situacao), pagas: d => d.situacao === 'Paga' };
     const q = k => D.despesas.filter(F[k]).length, cor = { 'A enviar': '', Enviada: 'info', Devolvida: 'warn', Aprovada: 'ok', Paga: 'ok', Indeferida: 'warn', 'Não pedir': '' };
