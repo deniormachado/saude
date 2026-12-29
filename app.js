@@ -392,7 +392,7 @@ const TELAS = {
     const num = s.pontos.filter(p => p.valor != null);
     return topo + `<div class="painel"><div class="linha"><h3 style="margin:0">${esc(s.nome)}${s.unidade ? ` (${esc(s.unidade)})` : ''}</h3><span class="sp"></span><select id="selExame" aria-label="Resultado">${optar(nomes.map(n => [n, h.get(n).nome]), V.exame)}</select></div>
       ${s.mistura ? '<div class="aviso">Há unidades diferentes neste histórico. O gráfico mostra só a mais recente.</div>' : ''}<div id="graf"></div>${num.length < 2 ? '<p class="dica">O gráfico aparece a partir de dois resultados.</p>' : ''}
-      <div class="rolagem"><table><thead><tr><th>Data</th><th class="n">Resultado</th><th class="n">Mudança</th><th>Referência</th></tr></thead><tbody>${s.pontos.slice().reverse().map((p, i, a) => { const ant = a[i + 1], dif = ant && p.valor != null && ant.valor != null && p.unidade === ant.unidade ? p.valor - ant.valor : null;
+      <div class="rolagem"><table><thead><tr><th>Data</th><th class="n">Resultado</th><th class="n">Mudança</th><th>Referência</th></tr></thead><tbody>${s.pontos.slice().reverse().map((p, i, a) => { const ant = a[i + 1], dif = ant && p.valor != null && ant.valor != null && unid(p.unidade) === unid(ant.unidade) ? p.valor - ant.valor : null;
         return `<tr><td>${fmtData(p.data)}</td><td class="n${foraRef(p) ? ' fora' : ''}">${esc(mostraValor(p))} ${seta(p)}</td><td class="n">${dif == null ? '' : (dif > 0 ? '+' : '') + fmtN(dif)}</td><td>${esc(refTexto(p))}</td></tr>`; }).join('')}</tbody></table></div></div>
       <div class="painel"><h3>Último valor de cada resultado</h3><div class="rolagem"><table><thead><tr><th>Resultado</th><th class="n">Último</th><th>Data</th><th>Referência</th></tr></thead><tbody>${nomes.map(n => { const x = h.get(n), p = x.pontos.at(-1); return `<tr><td><button class="abre" data-exame="${esc(n)}">${esc(x.nome)}</button></td><td class="n${foraRef(p) ? ' fora' : ''}">${esc(mostraValor(p))} ${esc(p.unidade || '')} ${seta(p)}</td><td>${fmtData(p.data)}</td><td>${esc(refTexto(p))}</td></tr>`; }).join('')}</tbody></table></div></div>`;
   },
@@ -420,7 +420,7 @@ const TELAS = {
 };
 const depois = {
   medicoes() { const l = medFiltradas().slice(0, 90).reverse(); if (l.length > 1) { const p = V.tipoMed === 'Pressão'; grafico($('#graf'), [{ nome: p ? 'Máxima' : V.tipoMed, pts: l.map(x => [+new Date(x.medido_em), Number(x.valor)]) }, ...(p ? [{ nome: 'Mínima', pts: l.map(x => [+new Date(x.medido_em), Number(x.valor2)]) }] : [])]); } },
-  exames() { const s = historico().get(V.exame); if (!s || V.subEx !== 'evolucao') return; const l = s.pontos.filter(p => p.valor != null && norm(p.unidade) === norm(s.unidade)), u = l.at(-1); if (l.length > 1) grafico($('#graf'), [{ nome: s.nome, pts: l.map(p => [+new Date(p.data + 'T12:00'), Number(p.valor)]) }], { min: u.ref_min, max: u.ref_max }); },
+  exames() { const s = historico().get(V.exame); if (!s || V.subEx !== 'evolucao') return; const l = s.pontos.filter(p => p.valor != null && unid(p.unidade) === unid(s.unidade)), u = l.at(-1); if (l.length > 1) grafico($('#graf'), [{ nome: s.nome, pts: l.map(p => [+new Date(p.data + 'T12:00'), Number(p.valor)]) }], { min: u.ref_min, max: u.ref_max }); },
 };
 const medFiltradas = () => { if (!pessoa(+V.pessoaMed)) V.pessoaMed = D.pessoas[0]?.id ?? ''; return D.medicoes.filter(x => x.tipo === V.tipoMed && x.pessoa_id == V.pessoaMed); };
 
@@ -467,10 +467,12 @@ function lerResultados(t) {
     return o; });
 }
 const examesDe = () => { if (!pessoa(+V.pessoaEx)) V.pessoaEx = D.pessoas[0]?.id ?? ''; return D.exames.filter(e => e.pessoa_id == V.pessoaEx); };
+// a mesma unidade escrita de outro jeito: mm3 e mm³, mcg e µg, e contagem por µL, que é igual a por mm³
+const unid = u => norm(u).replace(/³/g, '3').replace(/²/g, '2').replace(/μ/g, 'µ').replace(/^mcg/, 'µg').replace(/^(milhoes|mil)?\s*\/\s*µl$/, '$1/mm3');
 function historico(desde = '') { // junta os resultados pelo nome, do mais antigo para o mais recente
   const h = new Map(), porId = new Map(examesDe().filter(e => e.data >= desde).map(e => [e.id, e]));
-  D.resultados.filter(r => porId.has(r.exame_id)).map(r => ({ ...r, data: porId.get(r.exame_id).data })).sort((a, b) => a.data.localeCompare(b.data) || a.id - b.id)
-    .forEach(r => { const k = norm(r.nome); if (!h.has(k)) h.set(k, { pontos: [] }); const s = h.get(k); s.nome = r.nome; s.pontos.push(r); if (r.unidade) { if (s.unidade && norm(s.unidade) !== norm(r.unidade)) s.mistura = true; s.unidade = r.unidade; } });
+  D.resultados.filter(r => porId.has(r.exame_id)).map(r => ({ ...r, unidade: r.unidade?.replace(/mm3/g, 'mm³').replace(/m2\b/g, 'm²'), data: porId.get(r.exame_id).data })).sort((a, b) => a.data.localeCompare(b.data) || a.id - b.id)
+    .forEach(r => { const k = norm(r.nome); if (!h.has(k)) h.set(k, { pontos: [] }); const s = h.get(k); s.nome = r.nome; s.pontos.push(r); if (r.unidade) { if (s.unidade && unid(s.unidade) !== unid(r.unidade)) s.mistura = true; s.unidade = r.unidade; } });
   return h;
 }
 function montarPrompt(o) {
@@ -507,6 +509,7 @@ function grafico(el, series, ref = {}) {
   const W = Math.max(280, el.clientWidth), H = 220, m = { l: 44, r: 14, t: 12, b: 26 }, xs = series[0].pts.map(p => p[0]), vals = series.flatMap(s => s.pts.map(p => p[1])).concat([ref.min, ref.max].filter(v => v != null).map(Number));
   let lo = Math.min(...vals), hi = Math.max(...vals); const folga = (hi - lo || Math.abs(hi) || 1) * .12; lo = lo < 0 ? lo - folga : Math.max(0, lo - folga); hi += folga;
   const bruto = (hi - lo) / 4, pot = 10 ** Math.floor(Math.log10(bruto)), passo = [1, 2, 2.5, 5, 10].map(k => k * pot).find(k => k >= bruto); lo = Math.floor(lo / passo) * passo; hi = Math.ceil(hi / passo) * passo;
+  m.l = Math.max(44, 14 + 8 * Math.max(...[lo, hi, lo + passo].map(v => fmtN(+v.toFixed(6)).length))); // número grande não sai cortado
   const x0 = xs[0], x1 = xs.at(-1), X = t => m.l + (x1 === x0 ? .5 : (t - x0) / (x1 - x0)) * (W - m.l - m.r), Y = v => m.t + (hi - v) / (hi - lo) * (H - m.t - m.b), cor = i => `var(--s${i + 1})`, dc = t => fmtData(isoLocal(new Date(t)));
   let g = ''; for (let v = lo; v <= hi + passo / 1e3; v += passo) g += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--grade)"/><text x="${m.l - 6}" y="${Y(v) + 4}" text-anchor="end">${fmtN(+v.toFixed(6))}</text>`;
   const topo = ref.max != null ? Y(+ref.max) : m.t, base = ref.min != null ? Y(+ref.min) : H - m.b, faixa = ref.min != null || ref.max != null ? `<rect x="${m.l}" y="${topo}" width="${W - m.l - m.r}" height="${Math.max(0, base - topo)}" fill="var(--faixa)"/>` : '';

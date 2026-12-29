@@ -110,11 +110,13 @@ const NAO_EXAME = /refer|desej|otimo|inferior|superior|maior|menor|risco|limitro
 const nomeRuim = s => /^[^\p{L}\d]|(^|\s)[cs]\/\s*jejum|-{3,}|:\s*de\b/iu.test(s.trim()) || /^(de|do|da|que|em|ou|e|a|o|os|as|com|para|entre|nota|valor|valores|coluna|metodo|especificidade|sensibilidade|puberdade|diabeticos?|aumentad[oa]|(muito )?elevad[oa]|desejavel)\b|limite de deteccao|\bvalores de\b/.test(norm(s).trim());
 // a glicada e a glicemia estimada vêm em frase no laudo: viram linha de resultado
 const arrumarGlicada = t => t.replace(/(^|\n)[ \t]*(\d{1,2},\d)[ \t]*%\s*\n\s*(?=Esse valor de hemoglobina glicada)/gi, '$1Hemoglobina glicada $2 %\n').replace(/glicemia m[ée]dia estimada\s+de\s+(?=\d)/gi, '\nGlicemia média estimada ');
+// nomes longos do Weinmann: o curto junta o histórico com os outros laboratórios
+const CURTOS = { 'hemoglobina corpuscular media': 'HCM', 'volume corpuscular medio': 'VCM', 'volume eritrocitario (rdw)': 'RDW', 'total de plaquetas': 'Plaquetas', 'corpuscular media': 'CHCM', 'concentracao de hemoglobina corpuscular media': 'CHCM' }, nomeCurto = s => CURTOS[norm(s)] || s;
 function acharResultados(texto) { // só linhas com nome, número e unidade conhecida; o resto fica para o usuário
   const N = '\\d+(?:[.,]\\d+)*', re = new RegExp(`^(\\S.{1,60}?)[\\s.:]*\\s([<>]=?)?\\s*(${N})\\s*(${UNID})(?![\\w\\/])(.*)$`, 'i'), vistos = new Set(), n = s => lerNum(s);
   return arrumarGlicada(texto).split('\n').map((l, i, todas) => {
     const m = re.exec(l.trim()); if (!m) return null; let nome = m[1].replace(/resultado/i, '').replace(/[\s.:;\-<>=]+$/, '').replace(/\s*;\s*/g, ', ').trim(), nn = norm(nome);
-    if (nn === 'corpuscular media') nn = norm(nome = 'CHCM'); // o nome quebra em duas linhas no laudo
+    nn = norm(nome = nomeCurto(nome));
     if (/^(total|direta|indireta)$/.test(nn)) { if (!todas.slice(Math.max(0, i - 8), i).some(x => /bilirrubina/i.test(x))) return null; nn = norm(nome = 'Bilirrubina ' + nome.toLowerCase()); }
     if (!/\p{L}{2}/u.test(nome) || nomeRuim(m[1]) || NAO_EXAME.test(nn) || vistos.has(nn)) return null;
     if (/\d[.,\/]\d|\d\s*(a|e|-|–)$|[a-z]{4,}\s+\d+$/.test(nn)) return null; // sobrou número no nome: é faixa de referência, data ou outra coluna
@@ -179,7 +181,7 @@ function acharLab(linhas) {
   return '';
 }
 const labGuardado = s => { const x = limparLab(s); return /realizado/i.test(x) || ehFrase(x) ? acharLab([x]) : x; }; // listas lidas antes desta correção
-const limparRes = s => (s || '').split('\n').filter(l => !l.trim() || !nomeRuim(l.split(';')[0])).join('\n');
+const limparRes = s => (s || '').split('\n').filter(l => !l.trim() || !nomeRuim(l.split(';')[0])).map(l => l.replace(/^[^;]+/, n => nomeCurto(n))).join('\n');
 const semNumeros = d => d.tipo === 'Exame' && !d.sangue && d.c.tipo_exame === 'Imagem' && !String(d.c._res || '').trim(); // exame de imagem: não se cobram resultados
 function lerColado(texto, nome, onde) { // aceita texto simples, "nome; valor; unidade; referência" e tabela em markdown
   const tudo = texto.replace(/\r/g, '').replace(/\*\*|`+/g, '').replace(/^[ \t]*(#+|>|[-*•])[ \t]+/gm, '').replace(/\b((?:19|20)\d{2})-(\d{2})-(\d{2})\b/g, '$3/$2/$1'), linhaLab = tudo.split('\n').find(l => ROT_LAB.test(l)),
@@ -190,7 +192,7 @@ function lerColado(texto, nome, onde) { // aceita texto simples, "nome; valor; u
     if (p.length < 2 || !p[0] || !p[1] || !tab && p[0].includes(':') || /^(resultado|valor)/i.test(p[1])) { resto.push(p.join(' ')); continue; }
     if (/ileg[ií]vel/i.test(p[1])) { pulados++; continue; } if (/^(-|–|—)$/.test(p[2] || '')) p[2] = ''; if (/^(-|–|—)$/.test(p[3] || '')) p[3] = '';
     const m = !p[2] && /^(-?\d[\d.,]*)\s+(\D\S*)$/.exec(p[1]); if (m) [p[1], p[2]] = [m[1], m[2]];
-    const k = norm(p[0]); if (vistos.has(k)) { pulados++; continue; } vistos.add(k); // o mesmo nome duas vezes: fica o primeiro e avisa
+    p[0] = nomeCurto(p[0]); const k = norm(p[0]); if (vistos.has(k)) { pulados++; continue; } vistos.add(k); // o mesmo nome duas vezes: fica o primeiro e avisa
     const linha = n => p.slice(0, n).join('; ').replace(/(; ?)+$/, ''); try { lerResultados(linha(4)); res.push(linha(4)); } catch { semRef++; res.push(linha(3)); }
   }
   const x = extrair(limpo, nome, onde), diz = norm(/^tipo[^:\n]*:(.*)$/im.exec(limpo)?.[1]); if (diz && /sangue/.test(diz)) { x.tipo = 'Exame'; x.sangue = true; } else if (diz) { const t = identificarNome(diz); if (t) { x.tipo = t[0]; if (t[1]) x.c.comprovante_tipo = t[1]; if (t[0] !== 'Exame') x.sangue = false; } }
