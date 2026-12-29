@@ -544,9 +544,17 @@ TELAS.carga = () => {
 
 // ---------- conferir o CPF nas despesas já lançadas ----------
 // abre cada documento guardado e lê no aparelho; só marca quando acha o CPF da própria pessoa
-async function conferirCpfs() {
+// começa sozinha ao abrir o Ressarcimento, ao salvar um CPF ou uma despesa; cada nota é tentada uma vez por aparelho, até um CPF mudar
+let conferindoCpf = false; const lidasCpf = () => { try { return JSON.parse(localStorage.getItem('saude-cpf-lidas')) || []; } catch { return []; } }, chaveCpf = d => `${d.id}|${d.pessoa_id}|${d.comprovante_arquivo}`;
+const marcarLidas = l => localStorage.setItem('saude-cpf-lidas', JSON.stringify([...new Set([...lidasCpf(), ...l.map(chaveCpf)])].slice(-500)));
+function conferirSozinho() {
+  if (conferindoCpf || CG.andando || !D.cpfs.length || document.querySelector('dialog')) return;
+  const f = lidasCpf(), l = faltaCpf().filter(d => !f.includes(chaveCpf(d))); if (l.length) conferirCpfs(l);
+}
+async function conferirCpfs(l = faltaCpf()) {
+  if (conferindoCpf) return;
   if (!D.cpfs.length) { ir('fichas'); return toast('Primeiro, preencha o CPF em cada ficha.'); } if (CG.andando) return toast('Espere a leitura da carga inicial terminar.');
-  const l = faltaCpf(), saida = []; if (!l.length) return; const j = janela('Conferir CPF', '<div data-cpf></div>', async (b, d, fim) => {
+  const saida = []; if (!l.length) return; conferindoCpf = true; const j = janela('Conferir CPF', '<div data-cpf></div>', async (b, d, fim) => {
     if (b.dataset.ver) return abrirArquivo(b.dataset.ver);
     if (b.dataset.trocar) { const [id, p] = b.dataset.trocar.split('|'); b.disabled = true; await tentar(async () => { await ok(sb.from('despesas').update({ pessoa_id: +p, cpf_ok: true }).eq('id', +id).select().single()); await atualizar(); b.closest('.item').querySelector('small').textContent = `Agora é de ${pessoa(+p).nome}, com o CPF conferido.`; b.remove(); }); if (b.isConnected) b.disabled = false; }
   });
@@ -558,7 +566,7 @@ async function conferirCpfs() {
         if (c.r === 'ok') await ok(sb.from('despesas').update({ cpf_ok: true }).eq('id', d.id).select().single()); saida.push([d, c]);
       } catch (e) { console.warn(e); saida.push([d, { r: 'erro' }]); }
     }
-  } finally { await fecharOcr(); await tentar(atualizar); }
+  } finally { marcarLidas(l); await fecharOcr(); await tentar(atualizar); conferindoCpf = false; }
   if (!j.isConnected) return; const n = saida.filter(x => x[1].r === 'ok').length, diz = (d, c) => { const nome = esc(pessoa(d.pessoa_id)?.nome || '');
     return c.r === 'ok' ? `CPF de ${nome} conferido.` : c.r === 'outra' ? `O documento traz o CPF de ${esc(c.p.map(p => p.nome).join(' e '))}${nome ? `, e a despesa está para ${nome}` : ''}.` : c.r === 'erro' ? 'Não consegui abrir o documento.' : !nome ? 'Falta informar para quem é.' : c.r === 'sem' ? `A ficha ${nome} está sem CPF.` : `Não achei o CPF de ${nome}. Se ele estiver no documento, marque em Completar.`; };
   $('[data-cpf]', j).innerHTML = `<p style="margin-top:0"><b>${n} de ${saida.length} com o CPF conferido.</b></p>` + saida.map(([d, c]) => `<div class="item"><div class="c"><b>${esc(d.descricao)}</b><small>${diz(d, c)}</small></div><div class="a">${c.r === 'ok' ? '' : ver(d.comprovante_arquivo, 'Ver documento')}${c.r === 'outra' && c.p.length === 1 ? `<button class="btn small primary" data-trocar="${d.id}|${c.p[0].id}">Passar para ${esc(c.p[0].nome)}</button>` : ''}</div></div>`).join('');

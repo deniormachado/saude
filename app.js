@@ -240,14 +240,14 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar) {
       salvo = await ok(reg ? sb.from(ent).update(o).eq('id', reg.id).select().single() : sb.from(ent).insert(o).select().single());
     } catch (e) { if (enviados.length) await sb.storage.from('documentos').remove(enviados); throw e; }
     if (velhos.length) await sb.storage.from('documentos').remove(velhos);
-    if (cpf !== null && cpf !== (reg ? cpfDe(reg.id) : '')) { const tem = D.cpfs.find(c => c.pessoa_id === salvo.id), t = sb.from('cpfs'); await ok(!cpf ? t.delete().eq('id', tem.id) : tem ? t.update({ cpf }).eq('id', tem.id) : t.insert({ pessoa_id: salvo.id, cpf })); }
+    if (cpf !== null && cpf !== (reg ? cpfDe(reg.id) : '')) { const tem = D.cpfs.find(c => c.pessoa_id === salvo.id), t = sb.from('cpfs'); await ok(!cpf ? t.delete().eq('id', tem.id) : tem ? t.update({ cpf }).eq('id', tem.id) : t.insert({ pessoa_id: salvo.id, cpf })); localStorage.removeItem('saude-cpf-lidas'); }
     if (res) { // grava os novos antes de tirar os antigos, para não perder nada se a conexão cair
       const antigos = reg ? D.resultados.filter(r => r.exame_id === reg.id).map(r => r.id) : [];
       if (res.length) await ok(sb.from('exame_resultados').insert(res.map(r => ({ ...r, exame_id: salvo.id }))));
       if (antigos.length) await ok(sb.from('exame_resultados').delete().in('id', antigos)); }
     await fechar(true); await atualizar();
     const n = E.view ? (D[ent].find(r => r.id === salvo.id)?.pendencias || []).length : 0;
-    toast(n ? `Salvo com ${plural(n, 'pendência', 'pendências')}.` : 'Salvo.'); aoSalvar?.(salvo);
+    toast(n ? `Salvo com ${plural(n, 'pendência', 'pendências')}.` : 'Salvo.'); aoSalvar?.(salvo); if (cpf || ent === 'despesas') conferirSozinho();
   }
   dlg.showModal();
 }
@@ -490,6 +490,7 @@ const TELAS = {
   },
 };
 const depois = {
+  ressarcimento() { setTimeout(conferirSozinho); },
   medicoes() { const l = medFiltradas().slice(0, 90).reverse(); if (l.length > 1) { const p = V.tipoMed === 'Pressão'; grafico($('#graf'), [{ nome: p ? 'Máxima' : V.tipoMed, pts: l.map(x => [+new Date(x.medido_em), Number(x.valor)]) }, ...(p ? [{ nome: 'Mínima', pts: l.map(x => [+new Date(x.medido_em), Number(x.valor2)]) }] : [])]); } },
   exames() { const s = historico().get(V.exame); if (!s || V.subEx !== 'evolucao') return; const l = s.pontos.filter(p => p.valor != null && unid(p.unidade) === unid(s.unidade)), u = l.at(-1); if (l.length > 1) grafico($('#graf'), [{ nome: s.nome, pts: l.map(p => [+new Date(p.data + 'T12:00'), Number(p.valor)]) }], { min: u.ref_min, max: u.ref_max }); },
 };
