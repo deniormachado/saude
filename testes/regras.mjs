@@ -86,6 +86,13 @@ so('uso contínuo vencido', await desp({ receita_id: await rec({ data_emissao: '
 so('nota antes da receita', await desp({ receita_id: await rec({ data_emissao: '2026-12-11' }) }), /anterior/);
 so('receita sem CRM', await desp({ receita_id: await rec({ registro: null }) }), /CRM/);
 so('nota com outros itens', await desp({ receita_id: r1, exclusiva_ok: false }), /só os medicamentos/);
+{ // receita para ressarcimento cobra a nota, só do dono e só enquanto falta
+  const pend = async (u, id) => (await um(u, 'select pendencias from receitas_conferidas where id=$1', [id])).pendencias, a = await rec({ ressarcir: true, visibilidade: 'casal' }), b = await rec();
+  t('receita marcada cobra a nota', (await pend(ANA, a)).join() === 'Falta a nota fiscal', await pend(ANA, a)); t('receita sem marca não cobra', (await pend(ANA, b)).length === 0);
+  const vista = await um(BETO, 'select pendencias from receitas_conferidas where id=$1', [a]); t('cônjuge vê a receita, sem a cobrança', vista?.pendencias.length === 0, vista);
+  limpo('nota ligada', await desp({ receita_id: a })); t('com a nota, para de cobrar', (await pend(ANA, a)).length === 0);
+  const x = await rec({ ressarcir: true, tipo: 'Anexo' }); t('anexo não cobra nota', (await pend(ANA, x)).length === 0); await q(ANA, `update receitas set visibilidade='eu' where id=$1`, [a]);
+}
 { // o CPF é só do dono, mesmo com a ficha compartilhada
   const p = (await um(ANA, `insert into pessoas(nome,visibilidade) values('Com CPF','casal') returning id`)).id, põe = (u, id, c = '52998224725') => q(u, 'insert into cpfs(pessoa_id,cpf) values($1,$2)', [id, c]); await põe(ANA, p);
   t('dono lê o CPF', (await q(ANA, 'select * from cpfs')).length === 1); for (const u of [BETO, CAIO, INTRUSO]) t('ninguém mais lê o CPF', (await q(u, 'select * from cpfs')).length === 0); await erro('anônimo não lê CPF', q(null, 'select * from cpfs'), /permission denied/);

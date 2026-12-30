@@ -144,7 +144,7 @@ function laudoNoSite(d) { // mesma data e, nos resultados, pelo menos 8 de cada 
 }
 const tituloSangue = (s, sim) => { const x = s.replace(/^Exame de sangue \((.*)\)$/, '$1'); return sim && !/sangue|hemograma/i.test(x) ? `Exame de sangue (${x})` : x; };
 function extrair(texto, nome, onde = nome) {
-  const t = norm(texto), linhas = texto.split('\n'), titulo = nome.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim(), limpo = s => norm(s).replace(/[\/\\_.-]+/g, ' '), res = acharResultados(texto), nExames = res ? res.split('\n').length : 0;
+  const t = norm(texto), linhas = texto.split('\n'), titulo = nome.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim(), limpo = s => norm(s).replace(/[\/\\_.-]+/g, ' ').replace(/\bsem receita\b/g, ' '), res = acharResultados(texto), nExames = res ? res.split('\n').length : 0;
   const outro = NAO_LAUDO.test(t) || NORMA.test(t), id = outro ? [] : (t && identificar(t)) || (nExames > 1 && ehSangue(t) ? ['Exame'] : null) || identificarNome(limpo(titulo)) || identificarNome(limpo(onde)) || [], sangue = id[0] === 'Exame' && (t ? ehSangue(t) && (deLaboratorio(t) || !IMAGEM.test(t)) : /sangue|hemograma/.test(limpo(onde)));
   let [data, dataDe] = acharDataDe(t, id[0] === 'Exame' ? ROT_EXAME : [/emiss|emitid|data/]); if (!data && (data = dataDoNome(titulo))) dataDe = 'nome';
   const reg = /\b(CRM|CRO|CRP|CREFITO|CRN)\b[\s\-\/:]*([A-Z]{2}\b)?[\s\-\/:nNº°.]*(\d[\d.]{2,8})(?:[\s\-\/]*([A-Z]{2})\b)?/.exec(texto);
@@ -314,20 +314,21 @@ async function copiarComando() {
 
 // ---------- renomear: "data - tipo - pessoa - descrição", com o que foi conferido na lista ou, se já lançado, com o que está no site ----------
 const POR_VEZ = 200, ANOTACAO = 'nomes anteriores.txt', limpaNome = s => String(s ?? '').normalize('NFC').replace(/[<>:"\/\\|?*\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').replace(/^[\s.]+|[\s.]+$/g, '');
-function nomeNovo({ tipo, data, pessoa_id, detalhe }) { // vazio quando falta tipo, data ou pessoa
+const SEM_PAR = 'SEM RECEITA';
+function nomeNovo({ tipo, data, pessoa_id, detalhe, par = '' }) { // vazio quando falta tipo, data ou pessoa; o código da receita vem na frente, para o conjunto ficar junto na pasta
   const p = pessoa(+pessoa_id)?.nome, iso = String(data ?? '').slice(0, 10); if (!tipo || !p || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return '';
-  const partes = s => norm(s).split(/[^a-z0-9]+/).filter(Boolean), fora = new Set([...partes(tipo), ...partes(p), ...iso.split('-'), iso.replaceAll('-', '')]), l = limpaNome(detalhe).split(' ').filter(Boolean);
-  while (l.length && partes(l[0]).every(x => fora.has(x))) l.shift(); // a descrição costuma vir do próprio nome do arquivo: não repete data, tipo e pessoa
-  let n = limpaNome([iso, tipo, p, l.join(' ')].filter(Boolean).join(' - ')); if (n.length > 120) n = limpaNome(n.slice(0, 121).replace(/\s+\S*$/, '')); return n;
+  const partes = s => norm(s).split(/[^a-z0-9]+/).filter(Boolean), fora = new Set([...partes(par), ...partes(SEM_PAR), ...(par ? ['nota', 'fiscal', 'nf', 'recibo'] : []), ...partes(tipo), ...partes(p), ...iso.split('-'), iso.replaceAll('-', '')]), l = limpaNome(detalhe).split(' ').filter(Boolean);
+  while (l.length && partes(l[0]).every(x => fora.has(x) || /^r\d{2,}$/.test(x))) l.shift(); // a descrição costuma vir do próprio nome do arquivo: não repete data, tipo e pessoa
+  let n = limpaNome([par, iso, tipo, p, l.join(' ')].filter(Boolean).join(' - ')); if (n.length > 120) n = limpaNome(n.slice(0, 121).replace(/\s+\S*$/, '')); return n;
 }
 const semSangue = s => String(s ?? '').replace(/^Exame de sangue \((.*)\)$/, '$1'), tipoExame = (sg, t) => sg || /^exame de sangue/i.test(t || '') ? 'Exame de sangue' : 'Exame', nomeGrupo = k => k === 'outros' ? 'Anexo' : GRUPOS_ANEXO.find(g => g[0] === k)[1];
-const nomeDoDoc = ({ tipo, sangue, c }) => tipo === 'Despesa' ? nomeNovo({ ...c, tipo: c.comprovante_tipo || 'Despesa', detalhe: c.descricao || c.fornecedor }) : tipo === 'Exame' ? nomeNovo({ ...c, tipo: tipoExame(sangue, c.titulo), detalhe: semSangue(c.titulo) })
+const nomeDoDoc = ({ tipo, sangue, c }) => tipo === 'Despesa' ? nomeNovo({ ...c, par: recNoSite(c.receita) ? codRec(recNoSite(c.receita)) : '', tipo: c.comprovante_tipo || 'Despesa', detalhe: c.descricao || c.fornecedor }) : tipo === 'Exame' ? nomeNovo({ ...c, tipo: tipoExame(sangue, c.titulo), detalhe: semSangue(c.titulo) })
   : tipo === 'Anexo' ? nomeNovo({ ...c, tipo: nomeGrupo(grupoCarga({ c })), detalhe: c.descricao }) : CAMPOS_CARGA[tipo] ? nomeNovo({ ...c, tipo, detalhe: c.profissional || c.itens }) : '';
 function nomeDoSite(h) {
   if (!h) return ''; const tem = a => !!a?.includes(h); let r;
-  if (r = D.despesas.find(x => meu(x) && tem(x.comprovante_arquivo))) return nomeNovo({ tipo: r.comprovante_tipo || 'Despesa', data: r.data_despesa, pessoa_id: r.pessoa_id, detalhe: r.descricao || r.fornecedor });
+  if (r = D.despesas.find(x => meu(x) && tem(x.comprovante_arquivo))) { const x = D.receitas.find(y => y.id === r.receita_id); return nomeNovo({ par: x ? codRec(x) : semRec().includes(r) ? SEM_PAR : '', tipo: r.comprovante_tipo || 'Despesa', data: r.data_despesa, pessoa_id: r.pessoa_id, detalhe: r.descricao || r.fornecedor }); }
   if (r = D.exames.find(x => meu(x) && tem(x.arquivo))) return nomeNovo({ tipo: tipoExame(false, r.titulo), data: r.data, pessoa_id: r.pessoa_id, detalhe: semSangue(r.titulo) });
-  if (r = D.receitas.find(x => meu(x) && tem(x.arquivo))) return nomeNovo({ tipo: r.tipo === 'Anexo' ? nomeGrupo(grupoAnexo(r)) : r.tipo, data: r.data_emissao, pessoa_id: r.pessoa_id, detalhe: r.tipo === 'Anexo' ? r.itens : r.profissional || r.itens });
+  if (r = D.receitas.find(x => meu(x) && tem(x.arquivo))) { const ns = naoAnexo(r) ? notasDe(r) : [], par = naoAnexo(r) && (ns.length || r.ressarcir); return nomeNovo({ par: par ? codRec(r) : '', tipo: r.tipo === 'Anexo' ? nomeGrupo(grupoAnexo(r)) : r.tipo, data: r.data_emissao, pessoa_id: r.pessoa_id, detalhe: r.tipo === 'Anexo' ? r.itens : par ? ns[0]?.descricao || (r.itens || '').split('\n')[0] || r.profissional : r.profissional || r.itens }); }
   return '';
 }
 const nomeAtual = onde => semExt(onde.split('/').at(-1)), jaTemNome = (onde, novo) => mesmo(nomeAtual(onde), novo) || mesmo(nomeAtual(onde).replace(/ \(\d+\)$/, ''), novo);
@@ -477,12 +478,18 @@ async function abrirPastas(entradas) { // pastas arrastadas, com todas as subpas
 
 // ---------- conferir ----------
 const CAMPOS_CARGA = {
-  Despesa: [['categoria', 'Tipo de despesa', ENT.despesas.campos[0].op], ['comprovante_tipo', 'Documento', ['Nota fiscal', 'Receita Saúde', 'Boleto ou extrato']], ['data', 'Data do documento', 'date'], ['valor', 'Valor (R$)'], ['fornecedor', 'Quem emitiu'], ['comprovante_numero', 'Número'], ['descricao', 'Descrição']],
-  Receita: [['data', 'Data de emissão', 'date'], ['profissional', 'Profissional'], ['registro', 'CRM ou CRO'], ['itens', 'O que foi prescrito', 'area'], ['uso_continuo', 'Indica uso contínuo', 'check']],
+  Despesa: [['categoria', 'Tipo de despesa', ENT.despesas.campos[0].op], ['comprovante_tipo', 'Documento', ['Nota fiscal', 'Receita Saúde', 'Boleto ou extrato']], ['data', 'Data do documento', 'date'], ['valor', 'Valor (R$)'], ['fornecedor', 'Quem emitiu'], ['comprovante_numero', 'Número'], ['descricao', 'Descrição'], ['receita', 'Receita desta nota', 'par']],
+  Receita: [['data', 'Data de emissão', 'date'], ['profissional', 'Profissional'], ['registro', 'CRM ou CRO'], ['itens', 'O que foi prescrito', 'area'], ['uso_continuo', 'Indica uso contínuo', 'check'], ['ressarcir', 'Para ressarcimento: avisar enquanto faltar a nota fiscal', 'check']],
   Exame: [['titulo', 'Nome'], ['tipo_exame', 'Tipo', ['Laboratorial', 'Imagem', 'Outro']], ['data', 'Data da coleta ou do exame', 'date'], ['laboratorio', 'Laboratório ou clínica'], ['_res', 'Resultados: nome; valor; unidade; referência', 'area']],
 };
 CAMPOS_CARGA.Anexo = [['grupo', 'Tipo do anexo', OPC_GRUPO], ['data', 'Data', 'date'], ['descricao', 'Descrição']];
 CAMPOS_CARGA.Laudo = CAMPOS_CARGA['Requisição'] = CAMPOS_CARGA.Receita;
+// a receita da nota pode estar no site ("site:id") ou ainda nesta lista ("lista:código do arquivo")
+const recNoSite = v => { const [o, k] = String(v || '').split(':'); return !k ? null : D.receitas.find(r => meu(r) && naoAnexo(r) && (o === 'site' ? r.id === +k : r.arquivo?.includes(k))) || null; };
+function paresDaCarga(d) { // [opções, sugestão]
+  const l = [...CG.docs.filter(x => ['Receita', 'Requisição', 'Laudo'].includes(x.tipo) && !x.desp).map(x => ({ k: 'lista:' + x.h, nome: 'Nesta lista: ' + x.onde.split('/').at(-1), ...x.c, data_emissao: x.c.data })), ...minhasRec().map(r => ({ ...r, k: 'site:' + r.id, nome: rotReceita(r) }))];
+  const s = sugerirRec(d.c, l); return [l.sort((a, b) => (b === s?.r) - (a === s?.r)).map(x => [x.k, (x === s?.r ? 'Sugerida: ' : '') + x.nome]), s];
+}
 function avisoCpf(d) {
   const { r, p } = conferirCpf(d.cpfs || [], d.c.pessoa_id); if (r === 'ok') return ''; if (r === 'outra') return `O documento traz o CPF de ${p.map(x => x.nome).join(' e ')}: confira para quem é`;
   return r === 'nao' && d.cpfs ? `Não achei o CPF de ${pessoa(+d.c.pessoa_id).nome} no documento: o Salus exige` : !d.leu && !d.cpf ? 'Não achei CPF no documento: o Salus exige' : '';
@@ -516,6 +523,7 @@ const resumoCarga = () => { const l = filtrados(), n = prontos(), f = l.filter(d
 const POR_PAG = 25, OPC_TIPO = [['', 'O que é?'], ['Sangue', 'Exame de sangue'], ['Exame', 'Outro exame'], ['Despesa', 'Nota ou recibo'], 'Receita', 'Requisição', 'Laudo', ['Anexo', 'Anexos vários'], 'Não lançar'];
 function cartao(d, i) {
   const campo = ([k, r, t]) => { const id = `cg${i}_${k}`, a = `id="${id}" data-i="${i}" data-k="${k}"`, v = d.c[k];
+    if (t === 'par') { if (!precisaRec(d.c)) return ''; const [ops, s] = paresDaCarga(d), no = recNoSite(v); return `<div class="f full"><label for="${id}">${r}</label><select ${a}>${optar([['', ops.length ? '— escolha, ou deixe para depois —' : '— nenhuma receita ainda —'], ...ops], no ? 'site:' + no.id : v)}</select>${s ? `<small class="dica">A primeira da lista é a sugerida: ${comoSugere(s)}.</small>` : ''}</div>`; }
     if (t === 'check') return `<div class="f check full"><input type="checkbox" ${a}${v ? ' checked' : ''}><label for="${id}">${r}</label></div>`;
     return `<div class="f${t === 'area' ? ' full' : ''}"><label for="${id}">${r}</label>${Array.isArray(t) ? `<select ${a}>${optar(k === 'grupo' ? t : [['', '— escolha —'], ...t], v)}</select>` : t === 'area' ? `<textarea ${a}>${esc(v)}</textarea>` : `<input ${a} ${t === 'date' ? 'type="date"' : k === 'valor' ? 'inputmode="decimal"' : ''} value="${esc(v)}">`}</div>`; };
   const curto = CG.docs.length > POR_PAG && !CG.abertos.has(d.h); // lista grande: uma linha com tipo e data, e o resto em "Detalhes"
@@ -573,20 +581,21 @@ async function conferirCpfs(l = faltaCpf()) {
 }
 
 // ---------- lançar ----------
+const novasRec = new Map(); // receitas lançadas agora, para ligar às notas da mesma vez
 async function lancarDoc(d) {
-  const c = d.c, n = v => String(v ?? '').trim() || null, pessoa_id = c.pessoa_id ? +c.pessoa_id : null, arq = await reduzirFoto(d.f); if (arq.size > 10485760) throw new Error('o arquivo passa de 10 MB');
+  const c = d.c, n = v => String(v ?? '').trim() || null, receita_id = d.tipo === 'Despesa' && precisaRec(c) ? recNoSite(c.receita)?.id ?? novasRec.get(String(c.receita || '').replace('lista:', '')) ?? null : null, pessoa_id = c.pessoa_id ? +c.pessoa_id : null, arq = await reduzirFoto(d.f); if (arq.size > 10485760) throw new Error('o arquivo passa de 10 MB');
   const p = `${eu}/${d.h}.${arq.type === 'image/jpeg' ? 'jpg' : arq.type.split('/')[1]}`, st = sb.storage.from('documentos'); // o nome vem do conteúdo: assim o site reconhece o que já foi lançado
   await st.remove([p]); await ok(st.upload(p, arq, { contentType: arq.type }));
   try {
-    if (d.tipo === 'Despesa') await ok(sb.from('despesas').insert({ pessoa_id, categoria: c.categoria, descricao: n(c.descricao), fornecedor: n(c.fornecedor), data_despesa: n(c.data), valor: lerNum(c.valor), comprovante_tipo: n(c.comprovante_tipo), comprovante_numero: n(c.comprovante_numero), comprovante_arquivo: p, cpf_ok: conferirCpf(d.cpfs || [], pessoa_id).r === 'ok' }).select().single());
+    if (d.tipo === 'Despesa') await ok(sb.from('despesas').insert({ pessoa_id, categoria: c.categoria, descricao: n(c.descricao), fornecedor: n(c.fornecedor), data_despesa: n(c.data), valor: lerNum(c.valor), comprovante_tipo: n(c.comprovante_tipo), comprovante_numero: n(c.comprovante_numero), comprovante_arquivo: p, receita_id, cpf_ok: conferirCpf(d.cpfs || [], pessoa_id).r === 'ok' }).select().single());
     else if (d.tipo === 'Exame') { const rs = lerResultados(c._res), e = await ok(sb.from('exames').insert({ pessoa_id, titulo: n(c.titulo), tipo: c.tipo_exame || 'Outro', data: c.data, laboratorio: n(c.laboratorio), arquivo: p }).select().single());
       if (rs.length) try { await ok(sb.from('exame_resultados').insert(rs.map(r => ({ ...r, exame_id: e.id })))); } catch (x) { await sb.from('exames').delete().eq('id', e.id); throw x; } }
     else if (d.tipo === 'Anexo') await ok(sb.from('receitas').insert({ pessoa_id, tipo: 'Anexo', grupo: n(c.grupo), data_emissao: n(c.data), itens: n(c.descricao), arquivo: p }).select().single());
-    else await ok(sb.from('receitas').insert({ pessoa_id, tipo: d.tipo, data_emissao: n(c.data), profissional: n(c.profissional), registro: n(c.registro), itens: n(c.itens), uso_continuo: !!c.uso_continuo, arquivo: p }).select().single());
+    else { const r = await ok(sb.from('receitas').insert({ pessoa_id, tipo: d.tipo, data_emissao: n(c.data), profissional: n(c.profissional), registro: n(c.registro), itens: n(c.itens), uso_continuo: !!c.uso_continuo, ressarcir: !!c.ressarcir, arquivo: p }).select().single()); novasRec.set(d.h, r.id); }
   } catch (e) { await st.remove([p]); throw e; }
 }
 async function lancarTudo() {
-  const l = prontos(); if (CG.andando || !await confirmar(`Lançar ${plural(l.length, 'documento', 'documentos')}?`, `${CG.filtro === 'todos' ? '' : `Só o filtro "${nomeFiltro()}". `}${CG.de || CG.ate ? `Datas${CG.de ? ' de ' + fmtData(CG.de) : ''}${CG.ate ? ' até ' + fmtData(CG.ate) : ''}. ` : ''}${tamanho(l)} no total. ` + 'Os arquivos serão guardados no site, visíveis só para você. O que faltar aparece como pendência.', 'Lançar')) return;
+  const l = [...prontos()].sort((a, b) => (a.tipo === 'Despesa') - (b.tipo === 'Despesa')); if (CG.andando || !await confirmar(`Lançar ${plural(l.length, 'documento', 'documentos')}?`, `${CG.filtro === 'todos' ? '' : `Só o filtro "${nomeFiltro()}". `}${CG.de || CG.ate ? `Datas${CG.de ? ' de ' + fmtData(CG.de) : ''}${CG.ate ? ' até ' + fmtData(CG.ate) : ''}. ` : ''}${tamanho(l)} no total. ` + 'Os arquivos serão guardados no site, visíveis só para você. O que faltar aparece como pendência.', 'Lançar')) return;
   let feitos = 0; const falhas = [], prontas = new Set(); CG.parar = false;
   for (const d of l) { if (CG.parar) break; andar(`Lançando ${feitos + falhas.length + 1} de ${l.length}`); try { if (!jaNoSite(d.h)) await lancarDoc(d); feitos++; prontas.add(d); } catch (e) { console.error(e); falhas.push(`${d.onde}: ${explicar(e)}`); } }
   prontas.forEach(d => { if (pastaDe(d.onde)) CG.fora.push([d.onde, 'já lançado', undefined, d.h]); }); CG.docs = CG.docs.filter(d => !prontas.has(d)); CG.andando = ''; await gravarLista(); await limparArquivos(); await tentar(carregar); desenhar(); toast(`${plural(feitos, 'lançado', 'lançados')}.${falhas.length ? ` ${plural(falhas.length, 'falhou', 'falharam')}.` : ''}`);
