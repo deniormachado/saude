@@ -36,7 +36,7 @@ http.createServer(async (rq, rs) => {
     if (url.pathname.startsWith('/arq/')) { const a = arquivos.get(url.pathname.slice(5)); rs.writeHead(a ? 200 : 404, { 'content-type': a?.[0] || 'text/plain' }); return rs.end(a?.[1] || 'não achei'); }
     if (url.pathname === '/falso.js') { rs.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' }); return rs.end(falso); }
     const f = { '/': 'index.html', '/app.js': 'app.js', '/carga.js': 'carga.js', '/salus.js': 'salus.js', '/copia.js': 'copia.js' }[url.pathname]; if (!f) { rs.writeHead(404); return rs.end(); }
-    let t = readFileSync(new URL('../' + f, import.meta.url), 'utf8'); if (f === 'index.html' && !url.searchParams.has('real')) t = t.replace(/<script src="https:\/\/cdn[^>]*><\/script>/, () => '<script src="falso.js"></script>');
+    let t = readFileSync(new URL('../' + f, import.meta.url), 'utf8'); if (f === 'index.html' && !url.searchParams.has('real')) t = t.replace(/<script src="https:\/\/cdn[^>]*><\/script>/, () => '<script src="falso.js"></script>').replace(/<body[^>]*>/, m => m + '<div style="background:#a11;color:#fff;text-align:center;padding:8px;font-weight:700">SITE DE TESTE: nada do que for lançado aqui fica guardado</div>');
     rs.writeHead(200, { 'content-type': f.endsWith('js') ? 'text/javascript' : 'text/html; charset=utf-8', 'cache-control': 'no-store' }); rs.end(t);
   } catch (e) { json({ data: null, error: { message: e.message } }); }
 }).listen(8123, '127.0.0.1', () => console.log('http://localhost:8123/?u=ana'));

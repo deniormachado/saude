@@ -6,8 +6,9 @@ const situacaoSalus = t => /nao enviad|rascunho|em preenchimento/.test(t) ? 'A e
 const VALOR_BR = /(?<![\d.,])(\d{1,3}(?:\.\d{3})+|\d+),(\d{2})(?!\d)/g;
 function lerListaSalus(texto) {
   const linhas = texto.split(/\r?\n/).map(l => l.trim()).filter(Boolean), val = l => [...l.matchAll(VALOR_BR)].map(m => lerNum(m[0])), sit = l => situacaoSalus(norm(l));
-  let blocos = linhas;
-  if (!linhas.some(l => val(l).length && sit(l))) { // cada coluna veio em uma linha: junta de situação em situação
+  let blocos = linhas; const inicios = linhas.flatMap((l, i) => /^\d{4,}(\s|$)/.test(l) ? [i] : []), porId = inicios.map((a, k) => linhas.slice(a, inicios[k + 1]).join('\t'));
+  if (porId.length && !linhas.some(l => val(l).length && sit(l)) && porId.every(b => val(b).length && sit(b))) blocos = porId; // lista do Salus: cada pedido começa no Id e termina na data da última situação
+  else if (!linhas.some(l => val(l).length && sit(l))) { // cada coluna veio em uma linha: junta de situação em situação
     const iS = linhas.findIndex(sit), iV = linhas.findIndex(l => val(l).length); blocos = []; let b = [];
     if (iS >= 0 && iV >= 0) { const fimNaSituacao = iV < iS; linhas.forEach(l => { if (!fimNaSituacao && sit(l) && b.length) { blocos.push(b.join('\t')); b = []; } b.push(l); if (fimNaSituacao && sit(l)) { blocos.push(b.join('\t')); b = []; } }); if (b.length) blocos.push(b.join('\t')); }
   }
@@ -21,7 +22,7 @@ function cruzarSalus(texto) {
   const { pedidos, duvidas } = lerListaSalus(texto), minhas = D.despesas.filter(d => meu(d) && d.situacao !== 'Não pedir'), usadas = new Set(), pares = [];
   pedidos.forEach((p, i) => minhas.forEach(d => { // o valor precisa bater; número, data, mês e pessoa desempatam
     if (d.valor == null || !p.valores.some(v => Math.abs(v - d.valor) < .005)) return; const mes = d.data_despesa?.slice(0, 7), nome = norm(pessoa(d.pessoa_id)?.nome);
-    const num = norm(d.comprovante_numero), pts = (num.length > 2 && new RegExp(`(?<!\\d)${num.replace(/[^a-z0-9]/g, '\\$&')}(?!\\d)`).test(p.n) ? 4 : 0) + (p.datas.includes(d.data_despesa) ? 3 : 0) + (mes && (p.meses.includes(mes) || p.datas.some(x => x.startsWith(mes))) ? 2 : 0) + (d.data_envio && p.datas.includes(d.data_envio) ? 1 : 0) + (nome && p.n.includes(nome) ? 1 : 0);
+    const num = norm(d.comprovante_numero), pts = (num.length > 2 && new RegExp(`(?<!\\d)${num.replace(/[^a-z0-9]/g, '\\$&')}(?!\\d)`).test(p.n) ? 4 : 0) + (p.datas.includes(d.data_despesa) ? 3 : 0) + (mes && (p.meses.length ? p.meses.includes(mes) : p.datas.some(x => x.startsWith(mes))) ? 2 : 0) + (d.data_envio && p.datas.includes(d.data_envio) ? 1 : 0) + (nome && p.n.includes(nome) ? 1 : 0);
     pares.push({ i, d, pts });
   }));
   const R = { mudar: [], iguais: [], soSalus: [], soSite: [], duvidas, total: pedidos.length }, feito = new Set();
@@ -33,6 +34,11 @@ function cruzarSalus(texto) {
   });
   R.soSalus = pedidos.filter((p, i) => !feito.has(i) && p.situacao !== 'Cancelada');
   R.soSite = minhas.filter(d => !usadas.has(d.id) && ['Enviada', 'Devolvida', 'Aprovada', 'Paga'].includes(d.situacao)); return R;
+}
+function despesaDoSalus(p) { // a data da lista é a da última situação, não a da nota: vale o mês da despesa
+  const mes = p.meses[0], categoria = ENT.despesas.campos.find(k => k.c === 'categoria').op.find(c => p.n.includes(norm(c)));
+  return { ...(categoria && { categoria }), valor: p.valores[0], situacao: p.situacao, data_despesa: mes ? mes + '-01' : p.datas[0] || '', valor_pago: p.situacao === 'Paga' ? p.valores.filter(v => v <= p.valores[0]).at(-1) : null,
+    observacoes: 'No Salus: ' + p.linha + (mes ? '\nO Salus só informa o mês: conferir o dia na nota.' : '') };
 }
 function telaSalus() {
   const R = SL.res, it = (t, s, a = '') => `<div class="item"><div class="c">${t}<small>${s}</small></div>${a ? `<div class="a">${a}</div>` : ''}</div>`, nome = d => `<button class="abre" data-abrir="despesas:${d.id}">${esc(d.descricao)}</button> ${fmtR$(d.valor)}`;
@@ -58,6 +64,6 @@ $('#tela').addEventListener('change', async e => {
 $('#tela').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return; const s = b.dataset;
   if ('slArq' in s) $('#slArq').click(); if ('slLer' in s) { SL.res = cruzarSalus(SL.texto); desenhar(); }
-  if ('slLancar' in s) { const p = SL.res.soSalus[s.slLancar], mes = p.datas[0] || ''; abrirForm('despesas', null, { valor: p.valores[0], situacao: p.situacao, data_despesa: mes, valor_pago: p.situacao === 'Paga' ? p.valores.filter(v => v <= p.valores[0]).at(-1) : null, observacoes: 'No Salus: ' + p.linha }, () => { SL.res = cruzarSalus(SL.texto); desenhar(); }); }
+  if ('slLancar' in s) { abrirForm('despesas', null, despesaDoSalus(SL.res.soSalus[s.slLancar]), () => { SL.res = cruzarSalus(SL.texto); desenhar(); }); }
   if ('slGravar' in s) { b.disabled = true; await tentar(async () => { const l = SL.res.mudar.filter(x => x.usar); for (const x of l) await ok(sb.from('despesas').update(x.novo).eq('id', x.d.id).select().single()); await carregar(); SL.res = cruzarSalus(SL.texto); desenhar(); toast(`${plural(l.length, 'despesa atualizada', 'despesas atualizadas')}.`); }); b.disabled = false; }
 });
