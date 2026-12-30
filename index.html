@@ -104,6 +104,7 @@ dialog[open]{display:flex;flex-direction:column} dialog::backdrop{background:rgb
 .anexo{display:flex;gap:8px;align-items:center} .anexo input{flex:1;min-width:0;font-size:13px} .foto{display:none}
 /* aparelho de toque: botão da câmera (no computador ele não abre câmera) e letra de 16 px nos campos, senão o iPhone amplia a tela */
 @media (pointer:coarse){.foto{display:block} input,select,textarea{font-size:16px!important}}
+.mini{flex:none;width:84px;height:84px;padding:0;border:1px solid var(--line);border-radius:8px;background:var(--neutro-bg);color:var(--muted);font:inherit;font-size:12px;display:grid;place-items:center;text-align:center;overflow:hidden} button.mini{cursor:zoom-in} .mini img{width:100%;height:100%;object-fit:cover}
 .previa{max-width:100%;max-height:180px;border-radius:8px;border:1px solid var(--line);align-self:flex-start}
 .dias{display:flex;gap:10px;flex-wrap:wrap} .dias label{font-size:14px}
 .sec{grid-column:1/-1;font-weight:700;font-size:14px;padding-top:10px;border-top:1px solid var(--line)}

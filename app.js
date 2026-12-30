@@ -307,9 +307,37 @@ function sugerirRec(n, recs) { // a receita mais provável: mesma pessoa, dentro
 }
 const minhasRec = () => D.receitas.filter(r => meu(r) && naoAnexo(r)), sugestaoDe = d => meu(d) && !d.receita_id ? sugerirRec({ ...d, data: d.data_despesa }, minhasRec()) : null;
 const comoSugere = s => s.iguais ? 'mesmo nome e dentro do prazo' : 'só a data e a pessoa combinam: confira';
+// ---------- escolher a receita na mão: serve para a foto que ficou sem pessoa, data ou descrição ----------
+function ordemRec(d, recs) { // primeiro as que combinam, depois as que estão sem dados; as de outra pessoa ou fora do prazo ficam no fim
+  const peso = r => { const dias = r.data_emissao && d.data_despesa ? Math.round((Date.parse(d.data_despesa) - Date.parse(r.data_emissao)) / 864e5) : null, prazo = r.uso_continuo ? 365 : d.categoria === 'Medicamento' ? 30 : 180;
+    return [(!r.pessoa_id || !d.pessoa_id ? 1 : r.pessoa_id === d.pessoa_id ? 0 : 3) + (dias === null ? 1 : dias >= 0 && dias <= prazo ? 0 : 2), dias === null ? 0 : Math.abs(dias)]; };
+  return recs.map(r => [peso(r), r]).sort(([a], [b]) => a[0] - b[0] || a[1] - b[1]).map(x => x[1]);
+}
+const mudaRec = (d, r) => ({ ...(naoAnexo(r) ? {} : { tipo: 'Receita', grupo: null }), ...(!r.pessoa_id && d.pessoa_id ? { pessoa_id: d.pessoa_id } : {}) }); // o anexo escolhido vira receita; a que estava sem pessoa fica com a da nota
+async function ligarRec(d, r) {
+  const m = mudaRec(d, r); if (Object.keys(m).length) await ok(sb.from('receitas').update(m).eq('id', r.id).select().single());
+  await ok(sb.from('despesas').update({ receita_id: r.id }).eq('id', d.id).select().single()); await atualizar();
+}
+function escolherRec(d) {
+  const urls = [], html = anexos => { const l = ordemRec(d, D.receitas.filter(r => meu(r) && r.id !== d.receita_id && naoAnexo(r) === !anexos && (!anexos || r.arquivo)));
+    return l.map(r => `<div class="item">${r.arquivo ? `<button class="mini" data-ver="${esc(r.arquivo)}" data-mini="${esc(r.arquivo)}" aria-label="Abrir o documento ${codRec(r)}">${/\.pdf$/i.test(r.arquivo) ? 'PDF' : '…'}</button>` : '<span class="mini">Sem arquivo</span>'}<div class="c"><b>${codRec(r)} · ${esc(r.tipo)}</b> ${r.pessoa_id && d.pessoa_id && r.pessoa_id !== d.pessoa_id ? '<span class="tag warn">Outra pessoa</span>' : ''}<small>${r.data_emissao ? fmtData(r.data_emissao) : 'sem data'} · ${esc(quem(r) || 'sem pessoa')}</small><small>${esc((r.itens || r.profissional || 'sem descrição').slice(0, 90))}</small></div><div class="a"><button class="btn small primary" data-usa="${r.id}">É esta</button></div></div>`).join('') || vazio(anexos ? 'Nenhum anexo com arquivo.' : 'Nenhuma receita guardada.'); };
+  const dlg = janela(d.receita_id ? 'Trocar a receita desta nota' : 'Qual é a receita desta nota?', `<p style="margin:0 0 8px"><b>${esc(d.descricao)}</b><small style="display:block;color:var(--muted)">${esc(d.categoria)} · ${fmtData(d.data_despesa) || 'sem data'}${quem(d) ? ' · ' + esc(quem(d)) : ''}</small></p>
+    <div class="linha">${ver(d.comprovante_arquivo, 'Ver a nota')}<button class="btn small" data-anx>Procurar nos Anexos</button><button class="btn small" data-nova>+ Foto ou PDF novo</button></div><p class="dica">Clique na imagem para ampliar.</p><div id="listaRec">${html(false)}</div>`,
+    async (b, _, fim) => { const s = b.dataset;
+      if (s.ver) return abrirArquivo(s.ver);
+      if ('anx' in s) { const a = s.anx !== '1'; s.anx = a ? '1' : ''; b.textContent = a ? 'Voltar às receitas' : 'Procurar nos Anexos'; $('#listaRec', dlg).innerHTML = (a ? '<p class="dica">O anexo escolhido passa a ser uma receita e sai da aba Anexos.</p>' : '') + html(a); return miniaturas(); }
+      if ('nova' in s) { fim(); return abrirForm('receitas', null, { ...(d.pessoa_id ? { pessoa_id: d.pessoa_id } : {}), visibilidade: d.visibilidade }, r => tentar(async () => { await ligarRec(d, r); toast('Receita guardada e ligada à nota.'); })); }
+      if (s.usa) { b.disabled = true; await tentar(async () => { await ligarRec(d, D.receitas.find(r => r.id === +s.usa)); fim(); const r = D.receitas.find(x => x.id === +s.usa);
+        if (r.pendencias.length) abrirForm('receitas', r); toast(r.pendencias.length ? 'Ligada. Agora complete o que falta na receita.' : 'Receita e nota ligadas.'); }); b.disabled = false; } });
+  const olho = new IntersectionObserver(l => l.forEach(async x => { if (!x.isIntersecting) return; const b = x.target; olho.unobserve(b); // só baixa a imagem que apareceu na tela
+    const { data } = await sb.storage.from('documentos').download(b.dataset.mini).catch(() => ({})); if (!data || !dlg.isConnected) return b.textContent = 'Abrir';
+    const im = new Image(), u = URL.createObjectURL(data); urls.push(u); im.alt = ''; im.onload = () => b.replaceChildren(im); im.onerror = () => b.textContent = 'Abrir'; im.src = u; }), { root: null, rootMargin: '150px' });
+  const miniaturas = () => $$('[data-mini]', dlg).forEach(b => /\.pdf$/i.test(b.dataset.mini) || olho.observe(b));
+  dlg.addEventListener('close', () => { olho.disconnect(); urls.forEach(u => URL.revokeObjectURL(u)); }); miniaturas();
+}
 function parDaNota(d) { // as duas metades do conjunto no cartão da despesa
   if (!meu(d) || d.situacao === 'Não pedir') return ''; const r = D.receitas.find(x => x.id === d.receita_id), cobra = pedidas().includes(d), s = cobra && sugestaoDe(d), falta = t => cobra ? `<span class="tag warn">${t}</span>` : ''; // aprovada ou paga: o que faltou não é mais cobrado
-  return `<div class="linha" style="margin:6px 0 0">${d.receita_id ? `<span class="tag ok">Receita ${r ? codRec(r) : ''} ✓</span>` : precisaRec(d) ? falta('Falta a receita') : ''}${d.comprovante_arquivo ? '<span class="tag ok">Nota ✓</span>' : falta('Falta a nota')}</div>`
+  return `<div class="linha" style="margin:6px 0 0">${d.receita_id ? `<span class="tag ok">Receita ${r ? codRec(r) : ''} ✓</span>` : precisaRec(d) ? falta('Falta a receita') : ''}${d.comprovante_arquivo ? '<span class="tag ok">Nota ✓</span>' : falta('Falta a nota')}${cobra && podeRec(d) ? `<button class="btn small${precisaRec(d) && !d.receita_id ? ' primary' : ''}" data-escrec="${d.id}">${d.receita_id ? 'Trocar receita' : precisaRec(d) ? 'Informar receita' : 'Informar guia'}</button>` : ''}</div>`
     + (s ? `<div class="linha" style="margin:6px 0 0"><small>Pode ser a ${esc(rotReceita(s.r))} (${comoSugere(s)}).</small>${ver(s.r.arquivo, 'Ver receita')}<button class="btn small" data-ligar="${d.id}|${s.r.id}">Ligar</button></div>` : '');
 }
 const comPend = () => pedidas().filter(d => d.pendencias.length);
@@ -661,6 +689,7 @@ document.addEventListener('click', e => {
   if (s.desfaz) return tentar(async () => { await ok(sb.from('doses').delete().eq('id', +s.desfaz)); await atualizar(); });
   if (s.comprei) { const m = D.medicamentos.find(x => x.id === +s.comprei), d = janela(`Comprei ${m.nome}`, `<form class="linha"><input name="q" inputmode="decimal" required placeholder="Quantas unidades" aria-label="Quantas unidades" style="flex:1"><button class="btn primary">Somar ao estoque</button></form>`);
     $('form', d).onsubmit = ev => { ev.preventDefault(); tentar(async () => { const q = lerNum(ev.target.q.value); if (!(q > 0)) throw new Error('Informe a quantidade.'); await ok(sb.from('medicamentos').update({ estoque: Math.max(0, Number(m.estoque || 0)) + q }).eq('id', m.id)); d.remove(); await atualizar(); toast('Estoque atualizado. Lance a nota em Ressarcimento.'); }); }; return; }
+  if (s.escrec) return escolherRec(D.despesas.find(x => x.id === +s.escrec));
   if (s.ligar) { const [d, r] = s.ligar.split('|'); b.disabled = true; return tentar(async () => { try { await ok(sb.from('despesas').update({ receita_id: +r }).eq('id', +d).select().single()); await atualizar(); toast('Receita e nota ligadas. Para trocar, abra a despesa.'); } finally { b.disabled = false; } }); }
   if (s.notade) { const r = D.receitas.find(x => x.id === +s.notade); return abrirForm('despesas', null, { receita_id: r.id, pessoa_id: r.pessoa_id, categoria: r.tipo === 'Requisição' ? 'Exame laboratorial' : 'Medicamento', descricao: (r.itens || '').split('\n')[0].slice(0, 80) }); }
   if ('confcpf' in s) return conferirCpfs();
