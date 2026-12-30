@@ -112,7 +112,12 @@ limpo('consulta em 01/10', await desp({ categoria: 'Consulta médica', servico_o
 so('consulta em 30/09', await desp({ categoria: 'Psicoterapia', servico_ok: true, data_despesa: '2026-09-30' }), /outubro/);
 const vac = await desp({ categoria: 'Vacina', receita_id: r1 }); limpo('vacina completa', vac); t('vacina avisa', /vacinas/.test(vac.avisos[0]), vac.avisos);
 so('vacina sem receita', await desp({ categoria: 'Vacina' }), /Falta a receita/);
-so('hospitalar sem requisição', await desp({ categoria: 'Serviço hospitalar' }), /Falta a receita/);
+for (const categoria of ['Serviço hospitalar', 'Exame laboratorial']) { // a norma pede só a nota
+  const x = await desp({ categoria }); limpo(categoria + ' sem requisição não é pendência', x); t(categoria + ' avisa para guardar a guia', x.avisos.length === 1 && /só a nota fiscal/.test(x.avisos[0]), x.avisos);
+  const y = await desp({ categoria, receita_id: await rec({ registro: null }) }); limpo(categoria + ' com guia incompleta não é pendência', y); t(categoria + ' com guia não avisa', y.avisos.length === 0, y.avisos);
+  so(categoria + ' ainda exige a nota', await desp({ categoria, comprovante_arquivo: null }), /Anexar o documento fiscal/);
+  t(categoria + ' paga não avisa', (await desp({ categoria, situacao: 'Paga' })).avisos.length === 0); }
+so('vacina sem receita continua pendente', await desp({ categoria: 'Vacina' }), /Falta a receita/); so('medicamento sem receita continua pendente', await desp(), /Falta a receita/);
 so('coparticipação sem pagamento', await desp({ categoria: 'Coparticipação', comprovante_tipo: 'Boleto ou extrato' }), /pagamento/);
 limpo('coparticipação completa', await desp({ categoria: 'Coparticipação', comprovante_tipo: 'Boleto ou extrato', pagamento_arquivo: 'a/p.pdf', cpf_ok: false, comprovante_numero: null }));
 const d25 = await desp({ data_despesa: '2025-06-10', receita_id: await rec({ data_emissao: '2025-06-01' }) });

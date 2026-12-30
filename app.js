@@ -294,12 +294,13 @@ const listaPend = r => (r.pendencias?.length ? `<ul class="pend">${r.pendencias.
 const ABAS = [['inicio', 'Início'], ['agenda', 'Agenda'], ['remedios', 'Remédios'], ['medicoes', 'Medições'], ['exames', 'Exames'], ['anexos', 'Anexos'], ['ressarcimento', 'Ressarcimento'], ['fichas', 'Fichas']];
 const pedidas = () => D.despesas.filter(d => meu(d) && !['Não pedir', 'Indeferida', 'Paga', 'Aprovada'].includes(d.situacao));
 // ---------- receita e nota: um conjunto. O código é o da receita, porque a de uso contínuo serve para várias notas ----------
-const codRec = r => 'R' + String(r.id).padStart(2, '0'), precisaRec = d => !direta(d) && !copart(d), notasDe = r => D.despesas.filter(d => meu(d) && d.receita_id === r.id);
+const codRec = r => 'R' + String(r.id).padStart(2, '0'), podeRec = d => !direta(d) && !copart(d), notasDe = r => D.despesas.filter(d => meu(d) && d.receita_id === r.id);
+const precisaRec = d => podeRec(d) && !['Serviço hospitalar', 'Exame laboratorial'].includes(d.categoria); // nestes dois a norma pede só a nota; a guia é opcional
 const semRec = () => pedidas().filter(d => precisaRec(d) && !d.receita_id), semNota = () => D.receitas.filter(r => meu(r) && naoAnexo(r) && r.ressarcir && !notasDe(r).length);
 const TERMOS_FORA = new Set('receita receituario requisicao encaminhamento nota fiscal cupom recibo laudo medicamento remedio paciente consulta exame exames tomar dias comprimido comprimidos capsula capsulas caixa caixas oral continuo noite manha antes depois horas para com dose aplicar semana vezes ltda hospital clinica farmacia doutor doutora discriminado'.split(' '));
 const termos = (...l) => { const nomes = new Set(D.pessoas.flatMap(p => norm(p.nome).split(/[^a-z]+/))); return new Set(norm(l.filter(Boolean).join(' ')).split(/[^a-z0-9]+/).filter(p => p.length > 3 && !/^\d+$/.test(p) && !TERMOS_FORA.has(p) && !nomes.has(p))); };
 function sugerirRec(n, recs) { // a receita mais provável: mesma pessoa, dentro do prazo e com o mesmo remédio ou serviço; sem o que foi prescrito, vale só a data
-  if (!n.pessoa_id || !n.data || !precisaRec(n)) return null; const meus = termos(n.descricao, n.fornecedor), l = [];
+  if (!n.pessoa_id || !n.data || !podeRec(n)) return null; const meus = termos(n.descricao, n.fornecedor), l = [];
   for (const r of recs) { if (+r.pessoa_id !== +n.pessoa_id || !r.data_emissao) continue; const dias = Math.round((Date.parse(n.data) - Date.parse(r.data_emissao)) / 864e5); if (!(dias >= 0) || dias > (r.uso_continuo ? 365 : n.categoria === 'Medicamento' ? 30 : 180)) continue;
     const iguais = [...termos(r.itens, r.profissional)].filter(x => meus.has(x)).length; if (iguais || !String(r.itens || '').trim()) l.push({ r, iguais, dias }); }
   return l.sort((a, b) => b.iguais - a.iguais || a.dias - b.dias)[0] || null;
@@ -308,7 +309,7 @@ const minhasRec = () => D.receitas.filter(r => meu(r) && naoAnexo(r)), sugestaoD
 const comoSugere = s => s.iguais ? 'mesmo nome e dentro do prazo' : 'só a data e a pessoa combinam: confira';
 function parDaNota(d) { // as duas metades do conjunto no cartão da despesa
   if (!meu(d) || d.situacao === 'Não pedir') return ''; const r = D.receitas.find(x => x.id === d.receita_id), cobra = pedidas().includes(d), s = cobra && sugestaoDe(d), falta = t => cobra ? `<span class="tag warn">${t}</span>` : ''; // aprovada ou paga: o que faltou não é mais cobrado
-  return `<div class="linha" style="margin:6px 0 0">${precisaRec(d) ? d.receita_id ? `<span class="tag ok">Receita ${r ? codRec(r) : ''} ✓</span>` : falta('Falta a receita') : ''}${d.comprovante_arquivo ? '<span class="tag ok">Nota ✓</span>' : falta('Falta a nota')}</div>`
+  return `<div class="linha" style="margin:6px 0 0">${d.receita_id ? `<span class="tag ok">Receita ${r ? codRec(r) : ''} ✓</span>` : precisaRec(d) ? falta('Falta a receita') : ''}${d.comprovante_arquivo ? '<span class="tag ok">Nota ✓</span>' : falta('Falta a nota')}</div>`
     + (s ? `<div class="linha" style="margin:6px 0 0"><small>Pode ser a ${esc(rotReceita(s.r))} (${comoSugere(s)}).</small>${ver(s.r.arquivo, 'Ver receita')}<button class="btn small" data-ligar="${d.id}|${s.r.id}">Ligar</button></div>` : '');
 }
 const comPend = () => pedidas().filter(d => d.pendencias.length);

@@ -523,7 +523,7 @@ const resumoCarga = () => { const l = filtrados(), n = prontos(), f = l.filter(d
 const POR_PAG = 25, OPC_TIPO = [['', 'O que é?'], ['Sangue', 'Exame de sangue'], ['Exame', 'Outro exame'], ['Despesa', 'Nota ou recibo'], 'Receita', 'Requisição', 'Laudo', ['Anexo', 'Anexos vários'], 'Não lançar'];
 function cartao(d, i) {
   const campo = ([k, r, t]) => { const id = `cg${i}_${k}`, a = `id="${id}" data-i="${i}" data-k="${k}"`, v = d.c[k];
-    if (t === 'par') { if (!precisaRec(d.c)) return ''; const [ops, s] = paresDaCarga(d), no = recNoSite(v); return `<div class="f full"><label for="${id}">${r}</label><select ${a}>${optar([['', ops.length ? '— escolha, ou deixe para depois —' : '— nenhuma receita ainda —'], ...ops], no ? 'site:' + no.id : v)}</select>${s ? `<small class="dica">A primeira da lista é a sugerida: ${comoSugere(s)}.</small>` : ''}</div>`; }
+    if (t === 'par') { if (!podeRec(d.c)) return ''; const [ops, s] = paresDaCarga(d), no = recNoSite(v); return `<div class="f full"><label for="${id}">${r}</label><select ${a}>${optar([['', ops.length ? '— escolha, ou deixe para depois —' : '— nenhuma receita ainda —'], ...ops], no ? 'site:' + no.id : v)}</select>${s ? `<small class="dica">A primeira da lista é a sugerida: ${comoSugere(s)}.</small>` : ''}</div>`; }
     if (t === 'check') return `<div class="f check full"><input type="checkbox" ${a}${v ? ' checked' : ''}><label for="${id}">${r}</label></div>`;
     return `<div class="f${t === 'area' ? ' full' : ''}"><label for="${id}">${r}</label>${Array.isArray(t) ? `<select ${a}>${optar(k === 'grupo' ? t : [['', '— escolha —'], ...t], v)}</select>` : t === 'area' ? `<textarea ${a}>${esc(v)}</textarea>` : `<input ${a} ${t === 'date' ? 'type="date"' : k === 'valor' ? 'inputmode="decimal"' : ''} value="${esc(v)}">`}</div>`; };
   const curto = CG.docs.length > POR_PAG && !CG.abertos.has(d.h); // lista grande: uma linha com tipo e data, e o resto em "Detalhes"
@@ -583,7 +583,7 @@ async function conferirCpfs(l = faltaCpf()) {
 // ---------- lançar ----------
 const novasRec = new Map(); // receitas lançadas agora, para ligar às notas da mesma vez
 async function lancarDoc(d) {
-  const c = d.c, n = v => String(v ?? '').trim() || null, receita_id = d.tipo === 'Despesa' && precisaRec(c) ? recNoSite(c.receita)?.id ?? novasRec.get(String(c.receita || '').replace('lista:', '')) ?? null : null, pessoa_id = c.pessoa_id ? +c.pessoa_id : null, arq = await reduzirFoto(d.f); if (arq.size > 10485760) throw new Error('o arquivo passa de 10 MB');
+  const c = d.c, n = v => String(v ?? '').trim() || null, receita_id = d.tipo === 'Despesa' && podeRec(c) ? recNoSite(c.receita)?.id ?? novasRec.get(String(c.receita || '').replace('lista:', '')) ?? null : null, pessoa_id = c.pessoa_id ? +c.pessoa_id : null, arq = await reduzirFoto(d.f); if (arq.size > 10485760) throw new Error('o arquivo passa de 10 MB');
   const p = `${eu}/${d.h}.${arq.type === 'image/jpeg' ? 'jpg' : arq.type.split('/')[1]}`, st = sb.storage.from('documentos'); // o nome vem do conteúdo: assim o site reconhece o que já foi lançado
   await st.remove([p]); await ok(st.upload(p, arq, { contentType: arq.type }));
   try {
