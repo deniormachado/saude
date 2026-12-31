@@ -50,7 +50,7 @@ async function lerFoto(f) {
   const b = await createImageBitmap(f), e = Math.min(1, 2400 / Math.max(b.width, b.height)), tela = document.createElement('canvas'); tela.width = b.width * e; tela.height = b.height * e;
   tela.getContext('2d').drawImage(b, 0, 0, tela.width, tela.height); b.close(); const t = await lerImagem(tela); tela.width = 0; return t;
 }
-const LEITURA = 5; // muda quando a leitura melhora: o que foi lido antes pode ser relido
+const LEITURA = 6; // muda quando a leitura melhora: o que foi lido antes pode ser relido
 async function lerDocumento(f, onde) {
   let texto = '', leu = '', img = false;
   try {
@@ -154,7 +154,8 @@ function extrair(texto, nome, onde = nome) {
   const num = /(?:nota fiscal|\bnf[sc]?-?e\b|danfe|recibo|n[uú]mero da nota)[^\d\n]{0,45}?(\d[\d.]*)(?![\d\/.,\-])/i.exec(texto)?.[1] || (id[1] === 'Receita Saúde' && /n[uú]mero[^\d\n]{0,20}(\d[\d.]*)(?![\d\/.,\-])/i.exec(texto)?.[1]) || '';
   const cat = id[2] || (/vacina|imuniza/.test(t) ? 'Vacina' : /psicoterap|psicolog/.test(t) ? 'Psicoterapia' : /farmacia|drogaria|medicamento/.test(t) ? 'Medicamento' : /laboratorio|analises clinicas|exames? laborator/.test(t) ? 'Exame laboratorial' : /consulta/.test(t) ? 'Consulta médica' : /hospital/.test(t) ? 'Serviço hospitalar' : '');
   const cpfs = acharCpfs(texto), pedido = linhas.findIndex(l => /solicito|requisi|solicita[cç][aã]o|pedido de exame/i.test(l));
-  const itens = id[0] === 'Requisição' ? linhas.slice(pedido + 1, pedido + 9).filter(l => l && !/\bCR[MO]\b|\bDra?\b/.test(l)) : linhas.filter(l => /\b\d+([.,]\d+)?\s?(mg|mcg|g|ml|ui)\b|comprimido|c[aá]psula|gotas/i.test(l));
+  const so = linhas.findIndex(l => /\bsolicito\b.{10,}[^:\s]\s*$/i.test(l)), fimSo = l => /^\s*\[|\bCR[MO]\b|\bDra?\b|\bRQE\b|carimbo|assinatura/i.test(l), depoisSo = so < 0 ? [] : linhas.slice(so, so + 9), parou = depoisSo.findIndex(fimSo); // "Solicito vacinação contra...": o pedido está na própria linha, e não depois do título
+  const itens = id[0] === 'Requisição' && so >= 0 ? depoisSo.slice(0, parou < 0 ? 9 : parou || 1).filter(l => l.trim()) : id[0] === 'Requisição' ? linhas.slice(pedido + 1, pedido + 9).filter(l => l && !/\bCR[MO]\b|\bDra?\b/.test(l)) : linhas.filter(l => /\b\d+([.,]\d+)?\s?(mg|mcg|g|ml|ui)\b|comprimido|c[aá]psula|gotas/i.test(l));
   return { tipo: id[0] || '', sangue, dataDe, marca: marcaDe(texto), c: {
     pessoa_id: acharPessoa(t) || pessoaDosCpfs(cpfs), data, descricao: titulo, titulo: tituloSangue(titulo, sangue),
     comprovante_tipo: id[1] || '', categoria: cat, comprovante_numero: num.replace(/\.$/, ''), fornecedor: (firma.replace(/CNPJ.*$/i, '') || (id[1] === 'Receita Saúde' && prof?.[1]) || '').trim().slice(0, 80), valor: acharValor(t),

@@ -330,9 +330,11 @@ async function ligarRec(d, r) {
   const m = mudaRec(d, r); if (Object.keys(m).length) await ok(sb.from('receitas').update(m).eq('id', r.id).select().single());
   await ok(sb.from('despesas').update({ receita_id: r.id }).eq('id', d.id).select().single()); await atualizar();
 }
-const itemDoc = (r, d) => `<div class="item">${r.arquivo ? `<button class="mini" data-ver="${esc(r.arquivo)}" data-mini="${esc(r.arquivo)}" aria-label="Abrir o documento ${codRec(r)}">${/\.pdf$/i.test(r.arquivo) ? 'PDF' : '…'}</button>` : '<span class="mini">Sem arquivo</span>'}<div class="c"><b>${codRec(r)} · ${esc(r.tipo)}</b> ${r.pessoa_id && d.pessoa_id && r.pessoa_id !== d.pessoa_id ? '<span class="tag warn">Outra pessoa</span>' : ''}<small>${r.data_emissao ? fmtData(r.data_emissao) : 'sem data'} · ${esc(quem(r) || 'sem pessoa')}</small><small>${esc((r.itens || r.profissional || 'sem descrição').slice(0, 90))}</small></div><div class="a"><button class="btn small primary" data-usa="${r.id}">É esta</button></div></div>`;
+const achaDoc = l => l.length > 3 ? '<div class="linha"><input type="search" data-acha placeholder="Procurar: vacina, médico, R101…" aria-label="Procurar na lista" style="flex:1;min-width:0"></div>' : '';
+const textoDoc = r => norm([codRec(r), r.tipo, fmtData(r.data_emissao), quem(r), r.itens, r.profissional, r.registro, r.observacoes].filter(Boolean).join(' '));
+const itemDoc = (r, d) => `<div class="item" data-texto="${esc(textoDoc(r))}">${r.arquivo ? `<button class="mini" data-ver="${esc(r.arquivo)}" data-mini="${esc(r.arquivo)}" aria-label="Abrir o documento ${codRec(r)}">${/\.pdf$/i.test(r.arquivo) ? 'PDF' : '…'}</button>` : '<span class="mini">Sem arquivo</span>'}<div class="c"><b>${codRec(r)} · ${esc(r.tipo)}</b> ${r.pessoa_id && d.pessoa_id && r.pessoa_id !== d.pessoa_id ? '<span class="tag warn">Outra pessoa</span>' : ''}<small>${r.data_emissao ? fmtData(r.data_emissao) : 'sem data'} · ${esc(quem(r) || 'sem pessoa')}</small><small>${esc((r.itens || r.profissional || 'sem descrição').slice(0, 90))}</small></div><div class="a"><button class="btn small primary" data-usa="${r.id}">É esta</button></div></div>`;
 function verMiniaturas(dlg) { // devolve a função que procura as imagens de novo quando a lista muda
-  const urls = [];
+  const urls = []; dlg.addEventListener('input', e => { if (!e.target.matches('[data-acha]')) return; const ps = palavras(e.target.value); $$('[data-texto]', dlg).forEach(x => x.classList.toggle('hidden', !ps.every(p => x.dataset.texto.includes(p)))); });
   const olho = new IntersectionObserver(l => l.forEach(async x => { if (!x.isIntersecting) return; const b = x.target; olho.unobserve(b); // só baixa a imagem que apareceu na tela
     const { data } = await sb.storage.from('documentos').download(b.dataset.mini).catch(() => ({})); if (!data || !dlg.isConnected) return b.textContent = 'Abrir';
     const im = new Image(), u = URL.createObjectURL(data); urls.push(u); im.alt = ''; im.onload = () => b.replaceChildren(im); im.onerror = () => b.textContent = 'Abrir'; im.src = u; }), { root: null, rootMargin: '150px' });
@@ -342,7 +344,7 @@ function verMiniaturas(dlg) { // devolve a função que procura as imagens de no
 const cabDoc = d => `<p style="margin:0 0 8px"><b>${esc(d.descricao)}</b><small style="display:block;color:var(--muted)">${esc(d.categoria)} · ${fmtData(d.data_despesa) || 'sem data'}${quem(d) ? ' · ' + esc(quem(d)) : ''}</small></p>`;
 function escolherRec(d) {
   const html = anexos => { const l = ordemRec(d, D.receitas.filter(r => meu(r) && r.id !== d.receita_id && naoAnexo(r) === !anexos && (!anexos || r.arquivo)));
-    return l.map(r => itemDoc(r, d)).join('') || vazio(anexos ? 'Nenhum anexo com arquivo.' : 'Nenhuma receita guardada.'); };
+    return achaDoc(l) + l.map(r => itemDoc(r, d)).join('') || vazio(anexos ? 'Nenhum anexo com arquivo.' : 'Nenhuma receita guardada.'); };
   const dlg = janela(d.receita_id ? 'Trocar a receita desta nota' : 'Qual é a receita desta nota?', `${cabDoc(d)}
     <div class="linha">${ver(d.comprovante_arquivo, 'Ver a nota')}<button class="btn small" data-anx>Procurar nos Anexos</button><button class="btn small" data-nova>+ Foto ou PDF novo</button></div><p class="dica">Clique na imagem para ampliar.</p><div id="listaRec">${html(false)}</div>`,
     async (b, _, fim) => { const s = b.dataset;
@@ -371,7 +373,7 @@ function escolherNota(d) {
   const n = nomeNota(d), l = anexosNota(d), troca = !!d.comprovante_arquivo, art = n === 'nota' ? 'a' : 'o';
   const dlg = janela(troca ? `Trocar ${art} ${n}` : n === 'nota' ? 'Qual é a nota desta despesa?' : 'Qual é o documento desta despesa?', `${cabDoc(d)}${['Enviada', 'Aprovada'].includes(d.situacao) ? '<div class="aviso">Este pedido já foi enviado ao Salus. Trocar aqui não muda o que está lá.</div>' : ''}
     <div class="linha">${troca ? ver(d.comprovante_arquivo, `Ver ${art} atual`) : ''}<button class="btn small foto" data-pega="1">Tirar foto</button><button class="btn small" data-pega>+ Foto ou PDF novo</button><input type="file" class="hidden" accept="application/pdf,image/*" tabindex="-1" aria-hidden="true"></div>
-    <p class="dica">${troca ? `${art.toUpperCase()} ${n} atual vai para Anexos; nada é apagado. ` : ''}Ou escolha entre os Anexos abaixo: o escolhido sai de lá e fica nesta despesa.</p><div>${l.map(r => itemDoc(r, d)).join('') || vazio('Nenhum anexo com arquivo.')}</div>`,
+    <p class="dica">${troca ? `${art.toUpperCase()} ${n} atual vai para Anexos; nada é apagado. ` : ''}Ou escolha entre os Anexos abaixo: o escolhido sai de lá e fica nesta despesa.</p><div>${achaDoc(l) + l.map(r => itemDoc(r, d)).join('') || vazio('Nenhum anexo com arquivo.')}</div>`,
     async (b, _, fim) => { const s = b.dataset; if (s.ver) return abrirArquivo(s.ver);
       if ('pega' in s) { inp.toggleAttribute('capture', false); if (s.pega) inp.setAttribute('capture', 'environment'); return inp.click(); }
       if (s.usa) { const a = l.find(r => r.id === +s.usa); b.disabled = true; await tentar(async () => { await porNota(d, a.arquivo, a); await pronto(fim); }); b.disabled = false; } });
