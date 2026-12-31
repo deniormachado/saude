@@ -45,13 +45,22 @@ async function escrever(dir, nome, f) { // só grava onde não há nada com o no
   const cod = await codigoArq(f), ja = await existe(dir, nome); if (ja) return await codigoArq(ja) === cod;
   const h = await dir.getFileHandle(nome, { create: true }); try { const w = await h.createWritable(); await w.write(f); await w.close(); if (await codigoArq(await h.getFile()) !== cod) throw new Error('a cópia não ficou igual ao original'); return true; } catch (e) { await dir.removeEntry(nome).catch(() => {}); throw e; }
 }
-async function gravarNaPadrao(sub, nome, f) { // devolve [pasta, nome sem extensão]; nome ocupado por outro arquivo ganha " (2)"
-  const dir = await dirPadrao.getDirectoryHandle(sub, { create: true }), ext = extDe(f.name).toLowerCase(), nomes = new Set(); for await (const k of dir.keys()) nomes.add(minusc(k));
-  for (let i = 1; ; i++) { const t = i > 1 ? `${nome} (${i})` : nome, igual = nomes.has(minusc(t + ext)); if (!igual && [...nomes].some(k => semExt(k) === minusc(t))) continue; if (await escrever(dir, t + ext, f)) return [dir, t]; }
+async function gravarLivre(dir, nome, f, reusa) { // devolve o nome usado, sem extensão; nome ocupado ganha " (2)". reusa: se já houver lá um igual, com o mesmo nome, fica esse
+  const ext = extDe(f.name), nomes = new Set(); for await (const k of dir.keys()) nomes.add(minusc(k));
+  for (let i = 1; ; i++) { const t = i > 1 ? `${nome} (${i})` : nome, igual = reusa && nomes.has(minusc(t + ext)); if (!igual && [...nomes].some(k => semExt(k) === minusc(t))) continue; if (await escrever(dir, t + ext, f)) return t; }
 }
-async function anotarMovido(de, para) {
-  const h = await dirPadrao.getFileHandle('arquivos movidos.txt', { create: true }), n = (await h.getFile()).size, w = await h.createWritable({ keepExistingData: true }); await w.write({ type: 'write', position: n, data: `${de} | ${para}\r\n` }); await w.close();
+async function gravarNaPadrao(sub, nome, f) { const dir = await dirPadrao.getDirectoryHandle(sub, { create: true }); return [dir, await gravarLivre(dir, nome, f, true)]; }
+async function acrescentar(dir, arq, linha) {
+  const h = await dir.getFileHandle(arq, { create: true }), n = (await h.getFile()).size, w = await h.createWritable({ keepExistingData: true }); await w.write({ type: 'write', position: n, data: linha + '\r\n' }); await w.close();
 }
+const anotarMovido = (de, para) => acrescentar(dirPadrao, 'arquivos movidos.txt', `${de} | ${para}`);
+async function acharArq(o) { // [pasta, arquivo] a partir das pastas autorizadas
+  const p = o.split('/'); let d = origens.get(p[0]); for (const x of p.slice(1, -1)) d = await d.getDirectoryHandle(x); return [d, await d.getFileHandle(p.at(-1))];
+}
+async function mdDoPar(d, nome) { // o .md de mesmo nome, quando só há um documento com esse nome
+  const base = minusc(semExt(nome)), l = []; for await (const k of d.keys()) if (minusc(semExt(k)) === base && k !== nome) l.push(k); return l.length === 1 && /\.md$/i.test(l[0]) ? l[0] : '';
+}
+async function levarMd(d, md, dir, t) { if (!md || !await escrever(dir, t + '.md', await (await d.getFileHandle(md)).getFile())) return false; await d.removeEntry(md); return true; }
 function registroDe(h) { // o registro que guarda este arquivo, pelo código do conteúdo ou pelo endereço no site
   if (h) for (const [ent, c] of [['despesas', 'comprovante_arquivo'], ['despesas', 'pagamento_arquivo'], ['exames', 'arquivo'], ['receitas', 'arquivo']]) { const r = D[ent].find(x => meu(x) && x[c]?.includes(h)); if (r) return [ent, r, c]; } return null;
 }
@@ -60,23 +69,58 @@ function nomeParaGuardar(h, original) { // o nome padrão ou, se falta tipo, dat
   const x = registroDe(h); if (!x) return semExt(original); const [ent, r, c] = x, orig = limpaNome(semExt(original)), cod = codFim(ent, r); return (nomeDoReg(ent, r) || (norm(orig).startsWith(norm(cod) + ' ') ? orig : `${cod} - ${orig}`)) + (c === 'pagamento_arquivo' ? ' (pagamento)' : '');
 }
 async function moverUm(o, sub, h) {
-  const p = o.split('/'); let d = origens.get(p[0]); for (const x of p.slice(1, -1)) d = await d.getDirectoryHandle(x); const a = await d.getFileHandle(p.at(-1)), f = await a.getFile();
-  if (await dirPadrao.resolve(a)) return; if (await codigoArq(f) !== h) throw new Error('o arquivo mudou depois de lançado');
-  const base = minusc(semExt(a.name)), irmaos = []; for await (const k of d.keys()) if (minusc(semExt(k)) === base && k !== a.name) irmaos.push(k); const md = irmaos.length === 1 && /\.md$/i.test(irmaos[0]) ? irmaos[0] : '';
-  const [dir, t] = await gravarNaPadrao(sub, nomeParaGuardar(h, a.name), f), lugar = `${dirPadrao.name}/${sub}/${t}`; await anotarMovido(o, lugar + extDe(f.name).toLowerCase()); await d.removeEntry(a.name);
-  if (md && await escrever(dir, t + '.md', await (await d.getFileHandle(md)).getFile())) { await anotarMovido([...p.slice(0, -1), md].join('/'), lugar + '.md'); await d.removeEntry(md); }
+  const [d, a] = await acharArq(o), f = await a.getFile(); if (await dirPadrao.resolve(a)) return; if (await codigoArq(f) !== h) throw new Error('o arquivo mudou depois de lançado');
+  const md = await mdDoPar(d, a.name), [dir, t] = await gravarNaPadrao(sub, nomeParaGuardar(h, a.name), f), lugar = `${dirPadrao.name}/${sub}/${t}`; await anotarMovido(o, lugar + extDe(f.name)); await d.removeEntry(a.name);
+  if (await levarMd(d, md, dir, t)) await anotarMovido([...o.split('/').slice(0, -1), md].join('/'), lugar + '.md');
 }
+async function liberarPastas(nomes) { // devolve as que ficaram sem autorização
+  const pula = new Set(); for (const n of new Set(nomes)) {
+    if (!n) { pula.add(n); continue; } if (!origens.has(n) && dirPadrao?.name === n) await novaOrigem(dirPadrao);
+    if (origens.has(n)) { if (!await autorizar(origens.get(n))) pula.add(n); continue; }
+    if (!await confirmar(`Onde está a pasta “${n}”?`, 'Escolha essa pasta na janela que vai abrir, para o site poder mexer nos arquivos dela.', 'Escolher')) { pula.add(n); continue; }
+    const h = await abrirSeletor('saude-origem'); if (!h || !mesmo(h.name, n)) { if (h) toast(`Você escolheu “${h.name}”. A pasta é “${n}”.`); pula.add(n); continue; } if (h.name !== n) origens.set(n, h); await novaOrigem(h);
+  } return pula;
+}
+async function umPorUm(l, rotulo, faz, ficou) { // cada item começa pelo arquivo; o que falha fica como estava e aparece no fim
+  const falhas = []; let feitos = 0; CG.parar = false; for (const x of l) { if (CG.parar) break; andar(`${rotulo} ${feitos + falhas.length + 1} de ${l.length}`); try { await faz(x); feitos++; } catch (e) { console.warn(e); falhas.push(`${x[0]}: ${e.name === 'NotFoundError' ? 'não está mais nessa pasta' : e.message}`); } }
+  CG.andando = ''; await gravarLista(); await limparArquivos(); desenhar(); return () => { if (falhas.length) janela(ficou, `<ul>${falhas.map(x => `<li style="overflow-wrap:anywhere">${esc(x)}</li>`).join('')}</ul><p class="dica">Continuam como estavam.</p>`); return feitos; };
+}
+async function semAcesso(comando) { if (await confirmar('O site ficou sem acesso à pasta', 'Nada mudou. Se o navegador não libera essa pasta, dá para usar um comando do PowerShell no lugar.', 'Copiar comando')) await comando(); }
 async function moverParaPadrao(so) { // so: apenas os que acabaram de ser lançados
   if (CG.andando) return; if (!await autorizar(dirPadrao)) return toast('Sem a autorização da pasta padrão, nada foi movido.');
-  const lista = () => paraPadrao().filter(([o]) => !so || so.has(o)), pula = new Set();
-  for (const n of new Set(lista().map(([o]) => pastaDe(o)))) {
-    if (!origens.has(n)) { if (!await confirmar(`Onde está a pasta “${n}”?`, 'Escolha essa pasta na janela que vai abrir, para o site poder mover os arquivos dela.', 'Escolher')) { pula.add(n); continue; } const h = await abrirSeletor('saude-origem'); if (!h || !mesmo(h.name, n)) { if (h) toast(`Você escolheu “${h.name}”. A pasta é “${n}”.`); pula.add(n); continue; } if (h.name !== n) origens.set(n, h); await novaOrigem(h); }
-    else if (!await autorizar(origens.get(n))) pula.add(n);
-  }
-  const l = lista().filter(([o]) => !pula.has(pastaDe(o))), falhas = []; let feitos = 0; if (!l.length) { desenhar(); return toast(pula.size ? 'Nada foi movido.' : 'Os arquivos já estão na pasta padrão.'); }
-  CG.parar = false; for (const [o, sub] of l) { if (CG.parar) break; andar(`Movendo ${feitos + falhas.length + 1} de ${l.length}`); try { await moverUm(o, sub, CG.fora.find(x => x[0] === o && x[1] === 'já lançado')[3]); feitos++; CG.fora = CG.fora.filter(x => x[0] !== o); } catch (e) { console.warn(e); falhas.push(`${o}: ${e.name === 'NotFoundError' ? 'não está mais nessa pasta' : e.message}`); } }
-  CG.andando = ''; await gravarLista(); desenhar(); toast(`${plural(feitos, 'arquivo movido', 'arquivos movidos')} para a pasta padrão.`);
-  if (falhas.length) janela('Não foram movidos', `<ul>${falhas.map(x => `<li style="overflow-wrap:anywhere">${esc(x)}</li>`).join('')}</ul><p class="dica">Continuam onde estavam.</p>`);
+  const lista = () => paraPadrao().filter(([o]) => !so || so.has(o)), pula = await liberarPastas(lista().map(([o]) => pastaDe(o))), l = lista().filter(([o]) => !pula.has(pastaDe(o))); if (!l.length) { desenhar(); return toast(pula.size ? 'Nada foi movido.' : 'Os arquivos já estão na pasta padrão.'); }
+  const fim = await umPorUm(l, 'Movendo', async ([o, sub]) => { await moverUm(o, sub, CG.fora.find(x => x[0] === o && x[1] === 'já lançado')[3]); CG.fora = CG.fora.filter(x => x[0] !== o); }, 'Não foram movidos'); toast(`${plural(fim(), 'arquivo movido', 'arquivos movidos')} para a pasta padrão.`);
+}
+
+// ---------- Lixeira e nomes: na própria pasta do arquivo ----------
+async function moverParaLixeira() {
+  const l0 = paraLixeira(); if (CG.andando || !await confirmar(`Mover ${plural(l0.length, 'arquivo', 'arquivos')} para a ${LIXEIRA}?`, `Cada um vai para a subpasta "${LIXEIRA}" da pasta onde está. Nada é apagado de vez: para voltar atrás, tire o arquivo de lá.`, 'Mover')) return;
+  const pula = await liberarPastas(l0.flat().filter(Boolean).map(pastaDe)), l = l0.filter(x => !x.some(o => o && pula.has(pastaDe(o)))); if (!l.length) return semAcesso(copiarComando);
+  const fim = await umPorUm(l, 'Movendo', async ([o, orig]) => {
+    const [d, a] = await acharArq(o), f = await a.getFile(), doc = CG.docs.find(x => x.onde === o); if (doc && await codigoArq(f) !== doc.h) throw new Error('o arquivo mudou depois de lido');
+    if (orig) { let g; try { g = await (await acharArq(orig))[1].getFile(); } catch { throw new Error('ficou no lugar, porque não achei o original'); } if (!doc && await codigoArq(g) !== await codigoArq(f)) throw new Error('ficou no lugar, porque não é mais igual ao original'); }
+    const md = await mdDoPar(d, a.name), lx = await d.getDirectoryHandle(LIXEIRA, { create: true }), t = await gravarLivre(lx, semExt(a.name), f); await d.removeEntry(a.name); CG.docs = CG.docs.filter(x => x.onde !== o); CG.fora = CG.fora.filter(x => x[0] !== o); await levarMd(d, md, lx, t);
+  }, 'Não foram para a ' + LIXEIRA); toast(`${plural(fim(), 'arquivo movido', 'arquivos movidos')} para a ${LIXEIRA}.`);
+}
+function mudouNome(de, para, f) { // a lista acompanha o nome, sem precisar adicionar a pasta de novo
+  const d = CG.docs.find(x => x.onde === de); trocouNome(d?.h, de, para, d && new File([f], f.name, { type: d.f.type })); CG.nomes = CG.nomes.filter(x => x[0] !== de);
+  CG.fora = CG.fora.map(x => { const y = [...x]; if (y[0] === de) y[0] = para; if (y[2] === de) { y[2] = para; y[1] = 'repetido: igual a ' + para; } return y; });
+}
+async function renomearJa(v) { // [{ onde, novo }]
+  const pula = await liberarPastas(v.map(x => pastaDe(x.onde))), l = v.filter(x => !pula.has(pastaDe(x.onde))).map(x => [x.onde, x.novo, x.h]); if (!l.length) return semAcesso(() => copiarNomes(v)); await usarGuardados(l.map(x => x[0]));
+  const fim = await umPorUm(l, 'Renomeando', async ([o, novo, h]) => {
+    const [d, a] = await acharArq(o), f = await a.getFile(); if (h && await codigoArq(f) !== h) throw new Error('o arquivo mudou depois de lido');
+    const md = await mdDoPar(d, a.name), t = await gravarLivre(d, novo, f), nome = t + extDe(a.name); try { await acrescentar(await d.getDirectoryHandle(LIXEIRA, { create: true }), ANOTACAO, `${nome}  <-  ${a.name}`); } catch (e) { await d.removeEntry(nome); throw e; } await d.removeEntry(a.name);
+    const para = [...o.split('/').slice(0, -1), nome].join('/'); mudouNome(o, para, await (await d.getFileHandle(nome)).getFile()); CG.nomes.push([para, a.name]); await levarMd(d, md, d, t);
+  }, 'Não foram renomeados'); toast(`${plural(fim(), 'arquivo renomeado', 'arquivos renomeados')}.`);
+}
+async function desfazerJa(v) { // [[endereço atual, nome antigo com extensão]]
+  const pula = await liberarPastas(v.map(x => pastaDe(x[0]))), l = v.filter(x => !pula.has(pastaDe(x[0]))); if (!l.length) return semAcesso(() => copiarDesfazer(v)); await usarGuardados(l.map(x => x[0]));
+  const fim = await umPorUm(l, 'Voltando', async ([o, antigo]) => {
+    const [d, a] = await acharArq(o), f = await a.getFile(); if (await existe(d, antigo)) throw new Error('já existe outro arquivo com o nome antigo'); const md = await mdDoPar(d, a.name);
+    if (!await escrever(d, antigo, f)) throw new Error('já existe outro arquivo com o nome antigo'); await d.removeEntry(a.name); mudouNome(o, [...o.split('/').slice(0, -1), antigo].join('/'), await (await d.getFileHandle(antigo)).getFile()); await levarMd(d, md, d, semExt(antigo));
+    try { const lx = await d.getDirectoryHandle(LIXEIRA), h = await lx.getFileHandle(ANOTACAO), r = (await (await h.getFile()).text()).split(/\r?\n/).filter(Boolean), i = r.map(x => x.replace(/^\ufeff/, '')).lastIndexOf(`${a.name}  <-  ${antigo}`); if (i >= 0) { r.splice(i, 1); if (r.length) { const w = await h.createWritable(); await w.write(r.join('\r\n') + '\r\n'); await w.close(); } else await lx.removeEntry(ANOTACAO); } } catch (e) { console.warn(e); } // só a anotação ficou para trás
+  }, 'Ficaram com o nome novo'); toast(`${plural(fim(), 'nome desfeito', 'nomes desfeitos')}.`);
 }
 
 // ---------- formulário: o arquivo escolhido vai para a pasta padrão ao salvar ----------

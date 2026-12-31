@@ -457,14 +457,16 @@ function abrirRenomear(l) {
   janela(l.length === 1 ? 'Padronizar nome do arquivo' : 'Padronizar nomes dos arquivos', `<p style="margin-top:0">Exemplo: <b style="display:inline">R05 N12 - 2026-05-19 - Nota fiscal - Ana - Vacina</b></p><p class="dica"><b style="display:inline">R</b> receita, requisição ou laudo · <b style="display:inline">N</b> nota ou recibo · <b style="display:inline">E</b> exame · <b style="display:inline">A</b> anexo. A nota leva antes o código da receita dela, para as duas ficarem juntas na pasta. Para achar o registro, digite o código na pesquisa do site.</p>
     <p>Confira os nomes novos. Dá para corrigir o texto ou desmarcar.${total > l.length ? ` Estes são os primeiros ${l.length} de ${total}; os outros ficam para a próxima vez.` : ''}</p>
     ${l.map((x, i) => `<div class="item"><input type="checkbox" data-r="${i}" aria-label="Renomear ${esc(x.onde)}"${x.duvida && l.length > 1 ? '' : ' checked'}><div class="c f"><small>${esc(x.onde)}${x.site ? ' · já lançado' : ''}</small><input data-novo="${i}" aria-label="Nome novo" maxlength="150" value="${esc(x.novo)}">${x.duvida ? '<small>Data a confirmar: confira antes de renomear.</small>' : ''}</div></div>`).join('')}
-    <p class="dica">O site não consegue mudar arquivos do computador: ele copia um comando para o PowerShell. Nenhum arquivo é apagado, a extensão continua a mesma e os nomes antigos ficam anotados em "${LIXEIRA}\\${ANOTACAO}", para poder desfazer. Depois, adicione a mesma pasta para a lista mostrar os nomes novos.</p>
-    <div class="linha" style="margin:0"><span class="sp"></span><button class="btn primary" type="button" data-copiar-nomes>Copiar comando para renomear</button></div>`, async (b, d, fim) => {
+    <p class="dica">${podeMover ? '' : 'Neste navegador, o site não consegue mudar arquivos do computador: ele copia um comando para o PowerShell. '}Nenhum arquivo é apagado, a extensão continua a mesma e os nomes antigos ficam anotados em "${LIXEIRA}\\${ANOTACAO}", para poder desfazer.${podeMover ? '' : ' Depois, adicione a mesma pasta para a lista mostrar os nomes novos.'}</p>
+    <div class="linha" style="margin:0"><span class="sp"></span><button class="btn primary" type="button" data-copiar-nomes>${podeMover ? 'Renomear agora' : 'Copiar comando para renomear'}</button></div>`, async (b, d, fim) => {
       if (!('copiarNomes' in b.dataset)) return; const v = l.map((x, i) => ({ ...x, novo: limpaNome($(`[data-novo="${i}"]`, d).value), sim: $(`[data-r="${i}"]`, d).checked })).filter(x => x.sim);
-      if (!v.length) return toast('Marque pelo menos um arquivo.'); if (v.some(x => !x.novo)) return toast('Há um nome em branco.');
-      for (const p of new Set(v.map(x => pastaDe(x.onde)))) if (!enderecos()[p] && !await pedirEndereco(p)) return;
-      const e = enderecos(), pares = v.map(x => [enderecoDe(x.onde, e[pastaDe(x.onde)]), x.novo]); if (pares[0][0].startsWith('/')) return toast('O comando é só para Windows. Renomeie os arquivos à mão.');
-      await usarGuardados(v.map(x => x.onde));
-      await levar(comandoRenomear(pares), 'Comando copiado. Abra o PowerShell, cole e tecle Enter. Depois, adicione a mesma pasta.'); fim(); });
+      if (!v.length) return toast('Marque pelo menos um arquivo.'); if (v.some(x => !x.novo)) return toast('Há um nome em branco.'); if (podeMover) { fim(); return renomearJa(v); } if (await copiarNomes(v)) fim(); });
+}
+async function copiarNomes(v) {
+  for (const p of new Set(v.map(x => pastaDe(x.onde)))) if (!enderecos()[p] && !await pedirEndereco(p)) return;
+  const e = enderecos(), pares = v.map(x => [enderecoDe(x.onde, e[pastaDe(x.onde)]), x.novo]); if (pares[0][0].startsWith('/')) return toast('O comando é só para Windows. Renomeie os arquivos à mão.');
+  await usarGuardados(v.map(x => x.onde));
+  await levar(comandoRenomear(pares), 'Comando copiado. Abra o PowerShell, cole e tecle Enter. Depois, adicione a mesma pasta.'); return true;
 }
 function nomesAnteriores(texto, pasta, vivos) { // linhas "novo  <-  antigo"; vale a mais recente de cada arquivo que ainda está na pasta com o nome novo
   const l = [], vistos = new Set(), ok = n => n && !/[<>:"\/\\|?*\u0000-\u001f]/.test(n), ext = n => n.split('.').pop().toLowerCase();
@@ -481,13 +483,16 @@ function abrirDesfazer() {
   const j = janela('Desfazer nomes', `<p style="margin-top:0">Marque os arquivos que devem voltar ao nome anterior.${total > l.length ? ` Estes são ${l.length} de ${total}; os outros ficam para a próxima vez.` : ''}</p>
     ${um ? '' : '<div class="f check"><input type="checkbox" id="desfTodos"><label for="desfTodos">Marcar todos</label></div>'}
     ${l.map(([o, a], i) => `<div class="item"><input type="checkbox" id="desf${i}" data-r="${i}"${um ? ' checked' : ''}><label class="c" for="desf${i}"><small>${esc(o)}</small>volta a ser <b style="display:inline">${esc(a)}</b></label></div>`).join('')}
-    <p class="dica">Só o nome muda: o conteúdo do arquivo e o que já está no site continuam iguais. Depois, adicione a mesma pasta para atualizar a lista.</p>
-    <div class="linha" style="margin:0"><span class="sp"></span><button class="btn primary" type="button" data-copiar-desfazer>Copiar comando para desfazer</button></div>`, async (b, d, fim) => {
+    <p class="dica">Só o nome muda: o conteúdo do arquivo e o que já está no site continuam iguais.${podeMover ? '' : ' Depois, adicione a mesma pasta para atualizar a lista.'}</p>
+    <div class="linha" style="margin:0"><span class="sp"></span><button class="btn primary" type="button" data-copiar-desfazer>${podeMover ? 'Desfazer agora' : 'Copiar comando para desfazer'}</button></div>`, async (b, d, fim) => {
       if (!('copiarDesfazer' in b.dataset)) return; const v = l.filter((x, i) => $(`[data-r="${i}"]`, d).checked); if (!v.length) return toast('Marque pelo menos um arquivo.');
-      for (const p of new Set(v.map(x => pastaDe(x[0])))) if (!enderecos()[p] && !await pedirEndereco(p)) return;
-      const e = enderecos(), pares = v.map(([o, a]) => [enderecoDe(o, e[pastaDe(o)]), a]); if (pares[0][0].startsWith('/')) return toast('O comando é só para Windows. Renomeie os arquivos à mão.');
-      await usarGuardados(v.map(x => x[0])); await levar(comandoDesfazer(pares), 'Comando copiado. Abra o PowerShell, cole e tecle Enter. Depois, adicione a mesma pasta.'); fim(); });
+      if (podeMover) { fim(); return desfazerJa(v); } if (await copiarDesfazer(v)) fim(); });
   $('#desfTodos', j)?.addEventListener('change', e => j.querySelectorAll('[data-r]').forEach(x => x.checked = e.target.checked));
+}
+async function copiarDesfazer(v) {
+  for (const p of new Set(v.map(x => pastaDe(x[0])))) if (!enderecos()[p] && !await pedirEndereco(p)) return;
+  const e = enderecos(), pares = v.map(([o, a]) => [enderecoDe(o, e[pastaDe(o)]), a]); if (pares[0][0].startsWith('/')) return toast('O comando é só para Windows. Renomeie os arquivos à mão.');
+  await usarGuardados(v.map(x => x[0])); await levar(comandoDesfazer(pares), 'Comando copiado. Abra o PowerShell, cole e tecle Enter. Depois, adicione a mesma pasta.'); return true;
 }
 function trocouNome(h, de, para, f) { // o mesmo conteúdo apareceu com outro nome, e o antigo sumiu da pasta
   for (const d of CG.docs) { if (d.h === h) { d.onde = para; d.f = f; } if (d.copia === de && !d.copiaSite) d.copia = para; }
@@ -656,7 +661,7 @@ TELAS.carga = () => {
   const campo = `<input type="file" id="pasta" class="hidden" multiple ${toque ? 'accept="application/pdf,image/*"' : 'webkitdirectory'}>`;
   const escolha = `<div class="painel"><p style="margin-top:0">Escolha ${toque ? 'os arquivos' : 'uma pasta do computador'} com receitas, notas e exames (PDF ou foto).${toque ? '' : ' As subpastas entram junto. Para várias pastas, arraste todas para cá de uma vez ou adicione uma depois da outra.'} O site identifica cada documento, preenche o que conseguir ler e mostra o que falta.</p><p class="dica">A leitura é feita no seu aparelho. Nada é enviado até você clicar em Lançar.${toque ? '' : ' O navegador pode falar em "fazer upload" da pasta: é só a permissão para ler.'}</p>
     ${campo}<button class="btn primary" data-pasta>${toque ? 'Escolher arquivos' : 'Escolher pasta'}</button>${podeMover ? ' <button class="btn small" data-pasta-ler>Escolher só para leitura</button><p class="dica">Se o navegador recusar a pasta (acontece com Downloads, Documentos e Área de trabalho), arraste-a para cá ou use “só para leitura”.</p>' : ''}</div>`;
-  const lx = paraLixeira().length, nDesp = CG.docs.filter(d => d.desp).length, desps = lx ? `<div class="painel"><div class="linha" style="margin:0"><div style="flex:1 1 260px"><b>${plural(lx, 'arquivo para a Lixeira', 'arquivos para a Lixeira')}</b> (${[nDesp && plural(nDesp, 'desprezado', 'desprezados'), lx > nDesp && plural(lx - nDesp, 'repetido', 'repetidos')].filter(Boolean).join(' e ')})<p class="dica" style="margin:4px 0 0">${matchMedia('(pointer:coarse)').matches ? 'No computador, mova' : 'O comando move'} cada arquivo para uma subpasta "${LIXEIRA}", dentro da pasta onde ele está. Nada é apagado, e as próximas leituras pulam essa subpasta. Para voltar atrás, tire o arquivo de lá.</p></div>${matchMedia('(pointer:coarse)').matches ? '' : '<button class="btn" data-comando>Copiar comando para mover</button>'}</div></div>` : '';
+  const lx = paraLixeira().length, nDesp = CG.docs.filter(d => d.desp).length, desps = lx ? `<div class="painel"><div class="linha" style="margin:0"><div style="flex:1 1 260px"><b>${plural(lx, 'arquivo para a Lixeira', 'arquivos para a Lixeira')}</b> (${[nDesp && plural(nDesp, 'desprezado', 'desprezados'), lx > nDesp && plural(lx - nDesp, 'repetido', 'repetidos')].filter(Boolean).join(' e ')})<p class="dica" style="margin:4px 0 0">${matchMedia('(pointer:coarse)').matches ? 'No computador, mova' : podeMover ? 'O site move' : 'O comando move'} cada arquivo para uma subpasta "${LIXEIRA}", dentro da pasta onde ele está. Nada é apagado, e as próximas leituras pulam essa subpasta. Para voltar atrás, tire o arquivo de lá.</p></div>${matchMedia('(pointer:coarse)').matches ? '' : `<button class="btn" data-comando>${podeMover ? 'Mover agora' : 'Copiar comando para mover'}</button>`}</div></div>` : '';
   const nRen = toque ? 0 : paraRenomear().length, ren = nRen ? `<div class="painel"><div class="linha" style="margin:0"><div style="flex:1 1 260px"><b>${plural(nRen, 'arquivo fora do nome padrão', 'arquivos fora do nome padrão')}</b><p class="dica" style="margin:4px 0 0">Padrão: código, data, tipo, pessoa e descrição. O código é o mesmo do site e entra depois de lançar. Só aparecem os que têm tipo, data e pessoa. Você confere antes.</p></div><button class="btn" data-renomear-todos>Padronizar nomes</button></div></div>` : '', desf = !toque && CG.nomes.length ? `<div class="painel"><div class="linha" style="margin:0"><div style="flex:1 1 260px"><b>${plural(CG.nomes.length, 'arquivo renomeado', 'arquivos renomeados')}</b><p class="dica" style="margin:4px 0 0">Dá para voltar ao nome anterior. Você escolhe quais.</p></div><button class="btn" data-desfazer-nomes>Desfazer nomes</button></div></div>` : '';
   const padrao = toque ? '' : painelPadrao();
   if (!CG.docs.length) return topo + escolha + padrao + ren + desf + desps + fora;
@@ -766,7 +771,7 @@ $('#tela').addEventListener('click', async e => {
   if ('promptVarios' in b.dataset) copiarVarios();
   if ('desp' in b.dataset) { const d = CG.docs[b.dataset.desp], sim = !d.desp, y = scrollY; desprezar(d, sim); guardarLista(); desenhar(); scrollTo(0, y); toast(sim ? 'Desprezado. Está no filtro Desprezados.' : 'De volta à lista.'); }
   if ('despTodos' in b.dataset) { const l = filtrados(); if (await confirmar(`Desprezar ${plural(l.length, 'documento', 'documentos')}?`, `Todos os do filtro "${nomeFiltro()}"${CG.de || CG.ate ? ' na faixa de datas escolhida' : ''}, em todas as páginas. Os arquivos não são apagados, e dá para voltar atrás no filtro Desprezados.`, 'Desprezar')) { l.forEach(d => desprezar(d, true)); CG.filtro = 'todos'; CG.pag = 0; guardarLista(); desenhar(); } }
-  if ('comando' in b.dataset) copiarComando();
+  if ('comando' in b.dataset) podeMover ? moverParaLixeira() : copiarComando();
   if ('moverPadrao' in b.dataset) podeMover ? moverParaPadrao() : copiarPadrao();
   if ('padrao' in b.dataset && await (podeMover ? escolherPadrao() : pedirPadrao())) desenhar();
   if ('renomear' in b.dataset) { const d = CG.docs[b.dataset.renomear], novo = nomeDoDoc(d); if (!novo) toast('Para padronizar o nome, preencha o tipo, a data e para quem é.'); else if (jaTemNome(d.onde, novo)) toast('O arquivo já está com esse nome.'); else abrirRenomear([{ onde: d.onde, novo, h: d.h, duvida: ['texto', 'nome'].includes(d.dataDe) }]); }
