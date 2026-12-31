@@ -577,7 +577,7 @@ async function conferirCpfs(l = faltaCpf()) {
   } finally { marcarLidas(l); await fecharOcr(); await tentar(atualizar); conferindoCpf = false; }
   if (!j.isConnected) return; const n = saida.filter(x => x[1].r === 'ok').length, diz = (d, c) => { const nome = esc(pessoa(d.pessoa_id)?.nome || '');
     return c.r === 'ok' ? `CPF de ${nome} conferido.` : c.r === 'outra' ? `O documento traz o CPF de ${esc(c.p.map(p => p.nome).join(' e '))}${nome ? `, e a despesa está para ${nome}` : ''}.` : c.r === 'erro' ? 'Não consegui abrir o documento.' : !nome ? 'Falta informar para quem é.' : c.r === 'sem' ? `A ficha ${nome} está sem CPF.` : `Não achei o CPF de ${nome}. Se ele estiver no documento, marque em Completar.`; };
-  $('[data-cpf]', j).innerHTML = `<p style="margin-top:0"><b>${n} de ${saida.length} com o CPF conferido.</b></p>` + saida.map(([d, c]) => `<div class="item"><div class="c"><b>${esc(d.descricao)}</b><small>${diz(d, c)}</small></div><div class="a">${c.r === 'ok' ? '' : ver(d.comprovante_arquivo, 'Ver documento')}${c.r === 'outra' && c.p.length === 1 ? `<button class="btn small primary" data-trocar="${d.id}|${c.p[0].id}">Passar para ${esc(c.p[0].nome)}</button>` : ''}</div></div>`).join('');
+  $('[data-cpf]', j).innerHTML = `<p style="margin-top:0"><b>${n} de ${saida.length} com o CPF conferido.</b></p>` + saida.map(([d, c]) => `<div class="item"><div class="c"><b>${esc(d.descricao)}</b><small>${diz(d, c)}</small></div><div class="a">${c.r === 'ok' ? '' : ver(d.comprovante_arquivo, rotNota(d))}${c.r === 'outra' && c.p.length === 1 ? `<button class="btn small primary" data-trocar="${d.id}|${c.p[0].id}">Passar para ${esc(c.p[0].nome)}</button>` : ''}</div></div>`).join('');
 }
 
 // ---------- lançar ----------
