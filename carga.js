@@ -555,13 +555,23 @@ function avisoCpf(d) {
   const { r, p } = conferirCpf(d.cpfs || [], d.c.pessoa_id); if (r === 'ok') return ''; if (r === 'outra') return `O documento traz o CPF de ${p.map(x => x.nome).join(' e ')}: confira para quem é`;
   return r === 'nao' && d.cpfs ? `Não achei o CPF de ${pessoa(+d.c.pessoa_id).nome} no documento: o Salus exige` : !d.leu && !d.cpf ? 'Não achei CPF no documento: o Salus exige' : '';
 }
+// a mesma nota em outro arquivo (foto, captura de tela, PDF): mesmo número e mesma data; o valor não conta, porque a leitura pega ora o total, ora o pago
+const numNota = s => { const n = String(s ?? '').replace(/\D/g, ''); return (n.length === 44 ? n.slice(25, 34) : n).replace(/^0+/, ''); }; // 44 números: chave de acesso, com o número da nota dentro
+function notaRepetida(numero, data, menos) {
+  const n = numNota(numero), l = n.length > 2 && data ? D.despesas.filter(x => meu(x) && x.id !== menos && x.data_despesa === data && numNota(x.comprovante_numero) === n) : []; return l.find(x => x.situacao !== 'Não pedir') || l[0];
+}
+function repetidaNaCarga(d) { // já lançada no site ou antes dela na própria lista
+  const c = d.c; if (d.tipo !== 'Despesa' || c.outraNota) return ''; const r = notaRepetida(c.comprovante_numero, c.data); if (r) return `Já lançada: mesmo número e data da ${codNota(r)} (${r.descricao})`;
+  const n = numNota(c.comprovante_numero), x = n.length > 2 && c.data && CG.docs.slice(0, Math.max(0, CG.docs.indexOf(d))).find(o => o.tipo === 'Despesa' && !o.desp && !o.c.outraNota && o.c.data === c.data && numNota(o.c.comprovante_numero) === n); return x ? `Mesma nota de "${x.onde}", nesta lista` : '';
+}
 function conferir(d) { // [impede lançar, só avisa]
   const c = d.c, T = [], A = [], s = (v, m, l = A) => { if (!String(v ?? '').trim()) l.push(m); }; if (!d.tipo) return [['Diga o que é este documento'], A]; if (d.tipo === 'Não lançar') return [T, A];
   s(c.pessoa_id, 'Falta para quem é', d.tipo === 'Exame' ? T : A);
   if (c.data && (d.dataDe === 'texto' || d.dataDe === 'nome')) A.push(d.dataDe === 'nome' ? 'Data tirada do nome do arquivo: confira' : 'Data achada sem dizer do que é: confira'); if (d.img && c.valor && d.tipo === 'Despesa') A.push('Valor lido da imagem: confira');
   if (d.tipo === 'Anexo') { s(c.descricao, 'Falta a descrição', T); return [T, A]; }
+  const rep = repetidaNaCarga(d); if (rep) T.push(rep);
   if (d.tipo === 'Despesa') { s(c.categoria, 'Escolha o tipo de despesa', T); s(c.descricao, 'Falta a descrição', T); const v = lerNum(c.valor); if (Number.isNaN(v) || v <= 0 && v !== null) T.push('Valor inválido'); s(c.comprovante_tipo, 'Falta dizer qual é o documento'); s(c.data, 'Falta a data'); s(c.valor, 'Falta o valor'); s(c.fornecedor, 'Falta quem emitiu'); if (c.comprovante_tipo !== 'Boleto ou extrato') { s(c.comprovante_numero, 'Falta o número'); const f = avisoCpf(d); if (f) A.push(f); }
-    if (c.data && hoje() > `${+c.data.slice(0, 4) + 1}-01-31`) A.push('Prazo do Salus já encerrado para esta data'); if (c.comprovante_numero && D.despesas.some(x => meu(x) && x.comprovante_numero === c.comprovante_numero && Number(x.valor) === v)) A.push('Parece já lançada: há despesa com o mesmo número e valor'); }
+    if (c.data && hoje() > `${+c.data.slice(0, 4) + 1}-01-31`) A.push('Prazo do Salus já encerrado para esta data'); if (!rep && !c.outraNota && c.comprovante_numero && D.despesas.some(x => meu(x) && x.comprovante_numero === c.comprovante_numero && Number(x.valor) === v)) A.push('Parece já lançada: há despesa com o mesmo número e valor'); }
   else if (d.tipo === 'Exame') { s(c.titulo, 'Falta o nome', T); s(c.data, 'Falta a data', T); try { if (!lerResultados(c._res).length && !semNumeros(d)) A.push('Sem resultados: não entra no histórico'); } catch (e) { T.push(e.message); } }
   else { s(c.data, 'Falta a data de emissão'); s(c.profissional, 'Falta o profissional'); s(c.registro, 'Falta o CRM ou CRO'); s(c.itens, 'Falta o que foi prescrito'); }
   return [T, A];
@@ -579,7 +589,7 @@ function chipsGrupo() { // dentro de Anexos vários, um botão para cada tipo qu
 }
 const tamanho = l => { const m = l.reduce((s, d) => s + d.f.size, 0) / 1048576; return m < 1000 ? `${Math.max(1, Math.round(m))} MB` : `${fmtN(Math.round(m / 102.4) / 10)} GB`; };
 const prontos = () => filtrados().filter(d => d.tipo && d.tipo !== 'Não lançar' && !conferir(d)[0].length);
-const faltasHtml = d => { const [t, a] = conferir(d); return (t.length ? `<ul class="pend">${t.map(x => `<li><b>${esc(x)}</b> (obrigatório para lançar)</li>`).join('')}</ul>` : '') + (a.length ? `<ul class="pend">${a.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '') + (!t.length && !a.length && d.tipo !== 'Não lançar' ? '<span class="tag ok">Dados completos</span>' : ''); };
+const faltasHtml = d => { const [t, a] = conferir(d); return (t.length ? `<ul class="pend">${t.map(x => `<li><b>${esc(x)}</b> ${x === repetidaNaCarga(d) ? '(não será lançada)' : '(obrigatório para lançar)'}</li>`).join('')}</ul>${repetidaNaCarga(d) ? `<div class="linha"><button class="btn small" data-outranota="${CG.docs.indexOf(d)}">É outra nota</button></div>` : ''}` : '') + (a.length ? `<ul class="pend">${a.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '') + (!t.length && !a.length && d.tipo !== 'Não lançar' ? '<span class="tag ok">Dados completos</span>' : ''); };
 const resumoCarga = () => { const l = filtrados(), n = prontos(), f = l.filter(d => d.tipo !== 'Não lançar' && conferir(d).flat().length).length; return `<b>${plural(l.length, 'documento', 'documentos')}</b>${CG.filtro === 'todos' ? '' : ` de ${CG.docs.filter(d => CG.filtro === 'desp' || !d.desp).length}`} · ${n.length} ${n.length === 1 ? 'pode ser lançado' : 'podem ser lançados'}${n.length ? ` (${tamanho(n)})` : ''} · ${f} com algo a completar ou conferir`; };
 const POR_PAG = 25, OPC_TIPO = [['', 'O que é?'], ['Sangue', 'Exame de sangue'], ['Exame', 'Outro exame'], ['Despesa', 'Nota ou recibo'], 'Receita', 'Requisição', 'Laudo', ['Anexo', 'Anexos vários'], 'Não lançar'];
 function cartao(d, i) {
@@ -691,6 +701,7 @@ $('#tela').addEventListener('change', e => {
 $('#tela').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;
   if ('pasta' in b.dataset) $('#pasta').click();
+  if (b.dataset.outranota) { CG.docs[b.dataset.outranota].c.outraNota = true; guardarLista(); const y = scrollY; desenhar(); scrollTo(0, y); return; }
   if ('pastaNova' in b.dataset && await confirmar('Limpar a lista?', 'O que ainda não foi lançado sai da lista. Os arquivos do computador não mudam.', 'Limpar')) { CG.docs = []; CG.fora = []; CG.nomes = []; CG.filtro = 'todos'; CG.grupo = CG.de = CG.ate = ''; CG.abertos.clear(); desenhar(); await gravarLista(); await limparArquivos(); }
   if ('parar' in b.dataset) { CG.parar = true; b.disabled = true; b.textContent = 'Parando…'; }
   if ('reler' in b.dataset) reler();

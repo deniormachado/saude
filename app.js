@@ -246,6 +246,7 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar, lerJa) { // lerJa: l�
     }
     if (ent === 'despesas' && preset.agenda_id && !reg) o.agenda_id = preset.agenda_id;
     if (ent === 'despesas' && reg?.cpf_ok && o.cpf_ok && (o.pessoa_id !== reg.pessoa_id || novos.some(([c]) => c === 'comprovante_arquivo'))) o.cpf_ok = false; // mudou a pessoa ou o documento: conferir de novo
+    if (ent === 'despesas' && o.comprovante_numero && (!reg || o.comprovante_numero !== reg.comprovante_numero || o.data_despesa !== reg.data_despesa)) { const r = notaRepetida(o.comprovante_numero, o.data_despesa, reg?.id); if (r && !await confirmar('Nota já lançada?', `A ${codNota(r)} (${r.descricao}) tem o mesmo número e a mesma data. Situação: ${r.situacao}.`, 'Salvar assim mesmo')) return; }
     const enviados = [];
     let salvo;
     try {
