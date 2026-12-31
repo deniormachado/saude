@@ -318,10 +318,20 @@ async function ligarRec(d, r) {
   const m = mudaRec(d, r); if (Object.keys(m).length) await ok(sb.from('receitas').update(m).eq('id', r.id).select().single());
   await ok(sb.from('despesas').update({ receita_id: r.id }).eq('id', d.id).select().single()); await atualizar();
 }
+const itemDoc = (r, d) => `<div class="item">${r.arquivo ? `<button class="mini" data-ver="${esc(r.arquivo)}" data-mini="${esc(r.arquivo)}" aria-label="Abrir o documento ${codRec(r)}">${/\.pdf$/i.test(r.arquivo) ? 'PDF' : '…'}</button>` : '<span class="mini">Sem arquivo</span>'}<div class="c"><b>${codRec(r)} · ${esc(r.tipo)}</b> ${r.pessoa_id && d.pessoa_id && r.pessoa_id !== d.pessoa_id ? '<span class="tag warn">Outra pessoa</span>' : ''}<small>${r.data_emissao ? fmtData(r.data_emissao) : 'sem data'} · ${esc(quem(r) || 'sem pessoa')}</small><small>${esc((r.itens || r.profissional || 'sem descrição').slice(0, 90))}</small></div><div class="a"><button class="btn small primary" data-usa="${r.id}">É esta</button></div></div>`;
+function verMiniaturas(dlg) { // devolve a função que procura as imagens de novo quando a lista muda
+  const urls = [];
+  const olho = new IntersectionObserver(l => l.forEach(async x => { if (!x.isIntersecting) return; const b = x.target; olho.unobserve(b); // só baixa a imagem que apareceu na tela
+    const { data } = await sb.storage.from('documentos').download(b.dataset.mini).catch(() => ({})); if (!data || !dlg.isConnected) return b.textContent = 'Abrir';
+    const im = new Image(), u = URL.createObjectURL(data); urls.push(u); im.alt = ''; im.onload = () => b.replaceChildren(im); im.onerror = () => b.textContent = 'Abrir'; im.src = u; }), { root: null, rootMargin: '150px' });
+  const miniaturas = () => $$('[data-mini]', dlg).forEach(b => /\.pdf$/i.test(b.dataset.mini) || olho.observe(b));
+  dlg.addEventListener('close', () => { olho.disconnect(); urls.forEach(u => URL.revokeObjectURL(u)); }); miniaturas(); return miniaturas;
+}
+const cabDoc = d => `<p style="margin:0 0 8px"><b>${esc(d.descricao)}</b><small style="display:block;color:var(--muted)">${esc(d.categoria)} · ${fmtData(d.data_despesa) || 'sem data'}${quem(d) ? ' · ' + esc(quem(d)) : ''}</small></p>`;
 function escolherRec(d) {
-  const urls = [], html = anexos => { const l = ordemRec(d, D.receitas.filter(r => meu(r) && r.id !== d.receita_id && naoAnexo(r) === !anexos && (!anexos || r.arquivo)));
-    return l.map(r => `<div class="item">${r.arquivo ? `<button class="mini" data-ver="${esc(r.arquivo)}" data-mini="${esc(r.arquivo)}" aria-label="Abrir o documento ${codRec(r)}">${/\.pdf$/i.test(r.arquivo) ? 'PDF' : '…'}</button>` : '<span class="mini">Sem arquivo</span>'}<div class="c"><b>${codRec(r)} · ${esc(r.tipo)}</b> ${r.pessoa_id && d.pessoa_id && r.pessoa_id !== d.pessoa_id ? '<span class="tag warn">Outra pessoa</span>' : ''}<small>${r.data_emissao ? fmtData(r.data_emissao) : 'sem data'} · ${esc(quem(r) || 'sem pessoa')}</small><small>${esc((r.itens || r.profissional || 'sem descrição').slice(0, 90))}</small></div><div class="a"><button class="btn small primary" data-usa="${r.id}">É esta</button></div></div>`).join('') || vazio(anexos ? 'Nenhum anexo com arquivo.' : 'Nenhuma receita guardada.'); };
-  const dlg = janela(d.receita_id ? 'Trocar a receita desta nota' : 'Qual é a receita desta nota?', `<p style="margin:0 0 8px"><b>${esc(d.descricao)}</b><small style="display:block;color:var(--muted)">${esc(d.categoria)} · ${fmtData(d.data_despesa) || 'sem data'}${quem(d) ? ' · ' + esc(quem(d)) : ''}</small></p>
+  const html = anexos => { const l = ordemRec(d, D.receitas.filter(r => meu(r) && r.id !== d.receita_id && naoAnexo(r) === !anexos && (!anexos || r.arquivo)));
+    return l.map(r => itemDoc(r, d)).join('') || vazio(anexos ? 'Nenhum anexo com arquivo.' : 'Nenhuma receita guardada.'); };
+  const dlg = janela(d.receita_id ? 'Trocar a receita desta nota' : 'Qual é a receita desta nota?', `${cabDoc(d)}
     <div class="linha">${ver(d.comprovante_arquivo, 'Ver a nota')}<button class="btn small" data-anx>Procurar nos Anexos</button><button class="btn small" data-nova>+ Foto ou PDF novo</button></div><p class="dica">Clique na imagem para ampliar.</p><div id="listaRec">${html(false)}</div>`,
     async (b, _, fim) => { const s = b.dataset;
       if (s.ver) return abrirArquivo(s.ver);
@@ -329,15 +339,41 @@ function escolherRec(d) {
       if ('nova' in s) { fim(); return abrirForm('receitas', null, { ...(d.pessoa_id ? { pessoa_id: d.pessoa_id } : {}), visibilidade: d.visibilidade }, r => tentar(async () => { await ligarRec(d, r); toast('Receita guardada e ligada à nota.'); })); }
       if (s.usa) { b.disabled = true; await tentar(async () => { await ligarRec(d, D.receitas.find(r => r.id === +s.usa)); fim(); const r = D.receitas.find(x => x.id === +s.usa);
         if (r.pendencias.length) abrirForm('receitas', r); toast(r.pendencias.length ? 'Ligada. Agora complete o que falta na receita.' : 'Receita e nota ligadas.'); }); b.disabled = false; } });
-  const olho = new IntersectionObserver(l => l.forEach(async x => { if (!x.isIntersecting) return; const b = x.target; olho.unobserve(b); // só baixa a imagem que apareceu na tela
-    const { data } = await sb.storage.from('documentos').download(b.dataset.mini).catch(() => ({})); if (!data || !dlg.isConnected) return b.textContent = 'Abrir';
-    const im = new Image(), u = URL.createObjectURL(data); urls.push(u); im.alt = ''; im.onload = () => b.replaceChildren(im); im.onerror = () => b.textContent = 'Abrir'; im.src = u; }), { root: null, rootMargin: '150px' });
-  const miniaturas = () => $$('[data-mini]', dlg).forEach(b => /\.pdf$/i.test(b.dataset.mini) || olho.observe(b));
-  dlg.addEventListener('close', () => { olho.disconnect(); urls.forEach(u => URL.revokeObjectURL(u)); }); miniaturas();
+  const miniaturas = verMiniaturas(dlg);
+}
+// ---------- informar ou trocar o arquivo da nota ----------
+const nomeNota = d => rotNota(d) === 'Ver nota' ? 'nota' : 'documento';
+const PARECE_NOTA = /\bnotas?\b|\bnfs?e?\b|\bnfc\b|danfe|cupom|fiscal|recibo/;
+const anexosNota = d => { const l = ordemRec(d, D.receitas.filter(r => meu(r) && !naoAnexo(r) && r.arquivo && !notasDe(r).length)), p = r => PARECE_NOTA.test(norm(r.itens).replace(/[^a-z0-9]+/g, ' ')); return [...l.filter(p), ...l.filter(r => !p(r))]; };
+const notaNova = (d, arquivo, anexo) => ({ comprovante_arquivo: arquivo, comprovante_tipo: d.comprovante_tipo || (copart(d) ? null : 'Nota fiscal'), cpf_ok: false, exclusiva_ok: false, servico_ok: false, // documento novo: conferir de novo
+  ...(anexo ? { data_despesa: d.data_despesa || anexo.data_emissao || null, pessoa_id: d.pessoa_id || anexo.pessoa_id || null, observacoes: [d.observacoes, 'Documento veio de Anexos: ' + [anexo.itens, anexo.observacoes].filter(Boolean).join(' · ')].filter(Boolean).join('\n') } : {}) });
+async function porNota(d, arquivo, anexo) { // nada se perde: a nota anterior vai para Anexos
+  const n = notaNova(d, arquivo, anexo), antes = Object.fromEntries(Object.keys(n).map(k => [k, d[k] ?? null])); let velha;
+  await ok(sb.from('despesas').update(n).eq('id', d.id).select().single());
+  try {
+    if (d.comprovante_arquivo) velha = await ok(sb.from('receitas').insert({ tipo: 'Anexo', pessoa_id: d.pessoa_id, visibilidade: d.visibilidade, data_emissao: d.data_despesa, itens: 'Nota anterior: ' + d.descricao, arquivo: d.comprovante_arquivo }).select().single());
+    if (anexo) await ok(sb.from('receitas').delete().eq('id', anexo.id));
+  } catch (e) { await sb.from('despesas').update(antes).eq('id', d.id); if (velha) await sb.from('receitas').delete().eq('id', velha.id); throw e; }
+}
+function escolherNota(d) {
+  const n = nomeNota(d), l = anexosNota(d), troca = !!d.comprovante_arquivo, art = n === 'nota' ? 'a' : 'o';
+  const dlg = janela(troca ? `Trocar ${art} ${n}` : n === 'nota' ? 'Qual é a nota desta despesa?' : 'Qual é o documento desta despesa?', `${cabDoc(d)}${['Enviada', 'Aprovada'].includes(d.situacao) ? '<div class="aviso">Este pedido já foi enviado ao Salus. Trocar aqui não muda o que está lá.</div>' : ''}
+    <div class="linha">${troca ? ver(d.comprovante_arquivo, `Ver ${art} atual`) : ''}<button class="btn small foto" data-pega="1">Tirar foto</button><button class="btn small" data-pega>+ Foto ou PDF novo</button><input type="file" class="hidden" accept="application/pdf,image/*" tabindex="-1" aria-hidden="true"></div>
+    <p class="dica">${troca ? `${art.toUpperCase()} ${n} atual vai para Anexos; nada é apagado. ` : ''}Ou escolha entre os Anexos abaixo: o escolhido sai de lá e fica nesta despesa.</p><div>${l.map(r => itemDoc(r, d)).join('') || vazio('Nenhum anexo com arquivo.')}</div>`,
+    async (b, _, fim) => { const s = b.dataset; if (s.ver) return abrirArquivo(s.ver);
+      if ('pega' in s) { inp.toggleAttribute('capture', false); if (s.pega) inp.setAttribute('capture', 'environment'); return inp.click(); }
+      if (s.usa) { const a = l.find(r => r.id === +s.usa); b.disabled = true; await tentar(async () => { await porNota(d, a.arquivo, a); await pronto(fim); }); b.disabled = false; } });
+  const inp = $('input[type=file]', dlg), pronto = async fim => { fim(); await atualizar(); const x = D.despesas.find(y => y.id === d.id); if (x) abrirForm('despesas', x); toast('Guardado. Confira o número, a data e o valor.'); };
+  let indo = false; inp.onchange = () => { const f0 = inp.files[0]; if (!f0 || indo) return; indo = true; tentar(async () => { try {
+    const f = await reduzirFoto(f0); if (f.size > 10485760) throw new Error('O arquivo passa de 10 MB.'); if (!/^(application\/pdf|image\/(jpeg|png|webp|heic))$/.test(f.type)) throw new Error('Use uma foto ou um PDF.');
+    const p = `${eu}/${crypto.randomUUID()}.${(f.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5)}`; await ok(sb.storage.from('documentos').upload(p, f, { contentType: f.type }));
+    try { await porNota(d, p); } catch (e) { await sb.storage.from('documentos').remove([p]); throw e; }
+    await pronto(() => { dlg.close(); dlg.remove(); }); } finally { indo = false; inp.value = ''; } }); };
+  verMiniaturas(dlg);
 }
 function parDaNota(d) { // as duas metades do conjunto no cartão da despesa
   if (!meu(d) || d.situacao === 'Não pedir') return ''; const r = D.receitas.find(x => x.id === d.receita_id), cobra = pedidas().includes(d), s = cobra && sugestaoDe(d), falta = t => cobra ? `<span class="tag warn">${t}</span>` : ''; // aprovada ou paga: o que faltou não é mais cobrado
-  return `<div class="linha" style="margin:6px 0 0">${d.receita_id ? `<span class="tag ok">Receita ${r ? codRec(r) : ''} ✓</span>` : precisaRec(d) ? falta('Falta a receita') : ''}${d.comprovante_arquivo ? '<span class="tag ok">Nota ✓</span>' : falta('Falta a nota')}${cobra && podeRec(d) ? `<button class="btn small${precisaRec(d) && !d.receita_id ? ' primary' : ''}" data-escrec="${d.id}">${d.receita_id ? 'Trocar receita' : precisaRec(d) ? 'Informar receita' : 'Informar guia'}</button>` : ''}</div>`
+  return `<div class="linha" style="margin:6px 0 0">${d.receita_id ? `<span class="tag ok">Receita ${r ? codRec(r) : ''} ✓</span>` : precisaRec(d) ? falta('Falta a receita') : ''}${d.comprovante_arquivo ? '<span class="tag ok">Nota ✓</span>' : falta('Falta a nota')}${cobra && podeRec(d) ? `<button class="btn small${precisaRec(d) && !d.receita_id ? ' primary' : ''}" data-escrec="${d.id}">${d.receita_id ? 'Trocar receita' : precisaRec(d) ? 'Informar receita' : 'Informar guia'}</button>` : ''}${cobra ? `<button class="btn small${d.comprovante_arquivo ? '' : ' primary'}" data-escnota="${d.id}">${d.comprovante_arquivo ? 'Trocar' : 'Informar'} ${nomeNota(d)}</button>` : ''}</div>`
     + (s ? `<div class="linha" style="margin:6px 0 0"><small>Pode ser a ${esc(rotReceita(s.r))} (${comoSugere(s)}).</small>${ver(s.r.arquivo, 'Ver receita')}<button class="btn small" data-ligar="${d.id}|${s.r.id}">Ligar</button></div>` : '');
 }
 const comPend = () => pedidas().filter(d => d.pendencias.length);
@@ -693,6 +729,7 @@ document.addEventListener('click', e => {
   if (s.desfaz) return tentar(async () => { await ok(sb.from('doses').delete().eq('id', +s.desfaz)); await atualizar(); });
   if (s.comprei) { const m = D.medicamentos.find(x => x.id === +s.comprei), d = janela(`Comprei ${m.nome}`, `<form class="linha"><input name="q" inputmode="decimal" required placeholder="Quantas unidades" aria-label="Quantas unidades" style="flex:1"><button class="btn primary">Somar ao estoque</button></form>`);
     $('form', d).onsubmit = ev => { ev.preventDefault(); tentar(async () => { const q = lerNum(ev.target.q.value); if (!(q > 0)) throw new Error('Informe a quantidade.'); await ok(sb.from('medicamentos').update({ estoque: Math.max(0, Number(m.estoque || 0)) + q }).eq('id', m.id)); d.remove(); await atualizar(); toast('Estoque atualizado. Lance a nota em Ressarcimento.'); }); }; return; }
+  if (s.escnota) return escolherNota(D.despesas.find(x => x.id === +s.escnota));
   if (s.escrec) return escolherRec(D.despesas.find(x => x.id === +s.escrec));
   if (s.ligar) { const [d, r] = s.ligar.split('|'); b.disabled = true; return tentar(async () => { try { await ok(sb.from('despesas').update({ receita_id: +r }).eq('id', +d).select().single()); await atualizar(); toast('Receita e nota ligadas. Para trocar, abra a despesa.'); } finally { b.disabled = false; } }); }
   if (s.notade) { const r = D.receitas.find(x => x.id === +s.notade); return abrirForm('despesas', null, { receita_id: r.id, pessoa_id: r.pessoa_id, categoria: r.tipo === 'Requisição' ? 'Exame laboratorial' : 'Medicamento', descricao: (r.itens || '').split('\n')[0].slice(0, 80) }); }
