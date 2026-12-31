@@ -501,7 +501,7 @@ function desenhar() {
   const n = comPend().length + D.receitas.filter(r => meu(r) && naoAnexo(r) && r.pendencias.length).length, conv = convites().length;
   $('#abas').innerHTML = ABAS.map(([k, r]) => `<button data-aba="${k}" class="${k === aba && !V.busca ? 'on' : ''}"${k === aba && !V.busca ? ' aria-current="page"' : ''}>${r}${k === 'ressarcimento' && n ? `<span class="selo" title="Com pendência">${n}</span>` : ''}</button>`).join('');
   $('#btnCasal').textContent = casal() ? `Casal: ${nomePar()}` : conv ? 'Casal (convite)' : 'Casal';
-  if (V.busca) { $('#tela').innerHTML = telaBusca(); return; }
+  if (V.busca) { $('#tela').innerHTML = telaBusca(); return porMinis($('#tela')); }
   $('#tela').innerHTML = TELAS[aba](); depois[aba]?.(); porMinis($('#tela'));
 }
 const itemAgenda = a => `<div class="item"><div class="c"><button class="abre" data-abrir="agenda:${a.id}">${esc(a.titulo)}</button> ${tagVis(a)} ${a.situacao === 'Cancelado' ? '<span class="tag">Cancelado</span>' : a.situacao === 'Realizado' ? '<span class="tag ok">Realizado</span>' : ''}
@@ -577,7 +577,8 @@ function telaBusca() {
   const item = (g, x) => { const { r } = x, dona = quem(r), carga = g.ent === 'carga';
     const onde = x.campos.filter(c => c[1] !== x.titulo && c[0] !== 'Para quem' && ps.some(p => norm(`${c[1]} ${c[2] || ''}`).includes(p)));
     const nome = realce(x.titulo, ps), sub = [carga && (r.desp ? 'Desprezado' : r.tipo || 'Não identificado'), x.data && fmtData(String(x.data).length > 10 ? isoLocal(new Date(x.data)) : x.data), realce(carga ? pessoa(+r.c.pessoa_id)?.nome || '' : g.ent === 'pessoas' ? '' : dona, ps)].filter(Boolean).join(' · ');
-    return `<div class="item"><div class="c">${carga ? `<b style="overflow-wrap:anywhere">${nome}</b>` : `<button class="abre" data-abrir="${g.ent}:${r.id}">${nome}</button> ${tagVis(r)}`}<small>${sub}</small>${onde.slice(0, 3).map(c => `<small>${esc(c[0].replace(/[,(].*/, '').trim())}: ${realce(c[1], ps)}</small>`).join('')}${onde.length > 3 ? `<small>e mais ${plural(onde.length - 3, 'campo', 'campos')}</small>` : ''}</div>
+    const foto = carga ? mini('carga:' + r.h, r.onde, `data-olhar="${x.i}"`, /\.pdf$/i.test(r.f.name)) : meu(r) && ['despesas', 'receitas', 'exames'].includes(g.ent) ? mini(g.ent === 'despesas' ? r.comprovante_arquivo : r.arquivo, codigoDe(g.ent, r)) : ''; // agenda, remédio, medição e ficha não têm documento
+    return `<div class="item">${foto}<div class="c">${carga ? `<b style="overflow-wrap:anywhere">${nome}</b>` : `<button class="abre" data-abrir="${g.ent}:${r.id}">${nome}</button> ${tagVis(r)}`}<small>${sub}</small>${onde.slice(0, 3).map(c => `<small>${esc(c[0].replace(/[,(].*/, '').trim())}: ${realce(c[1], ps)}</small>`).join('')}${onde.length > 3 ? `<small>e mais ${plural(onde.length - 3, 'campo', 'campos')}</small>` : ''}</div>
       <div class="a">${carga ? `<button class="btn small" data-olhar="${x.i}">Ver documento</button><button class="btn small" data-achar="${x.i}">Abrir na carga</button>` : `${!meu(r) ? '' : g.ent === 'despesas' ? verDesp(r) : g.ent === 'receitas' ? verRec(r) : ver(r.arquivo, 'Ver documento')}<button class="btn small" data-abrir="${g.ent}:${r.id}">Abrir</button>`}</div></div>`; };
   return `<div class="linha"><h2>${plural(V.buscaTudo ? nTudo : nMeu, 'resultado', 'resultados')}</h2><span class="sp"></span><button class="btn small" data-limpa-busca>Limpar pesquisa</button></div>`
     + (nTudo > nMeu ? chips([['', `Do meu usuário (${nMeu})`], ['1', `Com os do cônjuge (${nTudo})`]], V.buscaTudo, 'buscatudo') : '')
