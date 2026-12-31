@@ -50,7 +50,7 @@ async function lerFoto(f) {
   const b = await createImageBitmap(f), e = Math.min(1, 2400 / Math.max(b.width, b.height)), tela = document.createElement('canvas'); tela.width = b.width * e; tela.height = b.height * e;
   tela.getContext('2d').drawImage(b, 0, 0, tela.width, tela.height); b.close(); const t = await lerImagem(tela); tela.width = 0; return t;
 }
-const LEITURA = 4; // muda quando a leitura melhora: o que foi lido antes pode ser relido
+const LEITURA = 5; // muda quando a leitura melhora: o que foi lido antes pode ser relido
 async function lerDocumento(f, onde) {
   let texto = '', leu = '', img = false;
   try {
@@ -149,6 +149,7 @@ function extrair(texto, nome, onde = nome) {
   let [data, dataDe] = acharDataDe(t, id[0] === 'Exame' ? ROT_EXAME : [/emiss|emitid|data/]); if (!data && (data = dataDoNome(titulo))) dataDe = 'nome';
   const reg = /\b(CRM|CRO|CRP|CREFITO|CRN)\b[\s\-\/:]*([A-Z]{2}\b)?[\s\-\/:nNº°.]*(\d[\d.]{2,8})(?:[\s\-\/]*([A-Z]{2})\b)?/.exec(texto);
   const prof = /\bDr(?:a|\(a\))?\.?\s+(\p{Lu}[\p{L}'.]+(?: +(?:d[aeo]s?|(?!CR[MOPN]\b|CREFITO|CPF)\p{Lu}[\p{L}'.]+)){1,5})/u.exec(texto);
+  const semDr = !prof && /(?:^|\n)[ \t]*(\p{Lu}[\p{L}'.]+(?: +(?:d[aeo]s?|(?!CR[MO]\b)\p{Lu}[\p{L}'.]+)){1,6})[ \t]*[-–,]?[ \t]*\n?[ \t]*\bCR[MO]\b/u.exec(texto)?.[1] || ''; // receita digital: só o nome, seguido do CRM
   const firma = /raz[aã]o social[: ]+([^\n]{3,80})/i.exec(texto)?.[1] || linhas.find(l => /\b(LTDA|EIRELI|EPP|S\.?\/?A\.?)(?=[\s.,\-]|$)/.test(l)) || '';
   const num = /(?:nota fiscal|\bnf[sc]?-?e\b|danfe|recibo|n[uú]mero da nota)[^\d\n]{0,45}?(\d[\d.]*)(?![\d\/.,\-])/i.exec(texto)?.[1] || (id[1] === 'Receita Saúde' && /n[uú]mero[^\d\n]{0,20}(\d[\d.]*)(?![\d\/.,\-])/i.exec(texto)?.[1]) || '';
   const cat = id[2] || (/vacina|imuniza/.test(t) ? 'Vacina' : /psicoterap|psicolog/.test(t) ? 'Psicoterapia' : /farmacia|drogaria|medicamento/.test(t) ? 'Medicamento' : /laboratorio|analises clinicas|exames? laborator/.test(t) ? 'Exame laboratorial' : /consulta/.test(t) ? 'Consulta médica' : /hospital/.test(t) ? 'Serviço hospitalar' : '');
@@ -157,7 +158,7 @@ function extrair(texto, nome, onde = nome) {
   return { tipo: id[0] || '', sangue, dataDe, marca: marcaDe(texto), c: {
     pessoa_id: acharPessoa(t) || pessoaDosCpfs(cpfs), data, descricao: titulo, titulo: tituloSangue(titulo, sangue),
     comprovante_tipo: id[1] || '', categoria: cat, comprovante_numero: num.replace(/\.$/, ''), fornecedor: (firma.replace(/CNPJ.*$/i, '') || (id[1] === 'Receita Saúde' && prof?.[1]) || '').trim().slice(0, 80), valor: acharValor(t),
-    profissional: prof ? prof[1].trim() : '', registro: reg ? `${reg[1]}${reg[2] || reg[4] ? '-' + (reg[2] || reg[4]) : ''} ${reg[3]}` : '', itens: itens.join('\n').slice(0, 600), uso_continuo: /uso continuo|tempo indeterminado/.test(t),
+    profissional: (prof ? prof[1] : semDr).trim(), registro: reg ? `${reg[1]}${reg[2] || reg[4] ? '-' + (reg[2] || reg[4]) : ''} ${reg[3]}` : '', itens: itens.join('\n').slice(0, 600), uso_continuo: /uso continuo|tempo indeterminado/.test(t),
     tipo_exame: !sangue && IMAGEM.test(t || norm(titulo)) ? 'Imagem' : 'Laboratorial', laboratorio: acharLab(linhas), _res: id[0] === 'Exame' ? res : '' },
     cpf: cpfs.length > 0, cpfs };
 }
@@ -549,6 +550,18 @@ TELAS.carga = () => {
     ${prontos().reduce((s, d) => s + d.f.size, 0) > 838860800 ? '<p class="dica"><b>Atenção:</b> o plano gratuito do Supabase guarda 1 GB de arquivos. Lance por partes, usando os filtros.</p>' : ''}
     <p class="dica">Confira cada um com o documento aberto: a leitura automática pode errar. O que ainda faltar vira pendência no site.</p><p class="dica">${listaPronta ? 'Pode fechar e continuar depois: a lista fica guardada neste navegador, neste aparelho, até você lançar, limpar ou sair.' : 'Este navegador não permite guardar a lista: lance antes de fechar a página.'}${toque ? '' : ' Também dá para arrastar mais pastas para cá.'}</p>${vagos ? `<div class="linha" style="margin:0"><label for="cgTodos">Sem pessoa identificada são de</label><select id="cgTodos">${optar([['', '— escolha —'], ...D.pessoas.filter(meu).map(p => [p.id, p.nome])], '')}</select></div>` : ''}</div>` + lote + ren + desf + desps + todosBt + paginas + (todos.slice(CG.pag * POR_PAG, (CG.pag + 1) * POR_PAG).map(d => cartao(d, indice.get(d))).join('') || vazio('Nenhum documento neste filtro.')) + paginas + fora;
 };
+
+// ---------- ler de novo o documento de uma receita ou nota já guardada ----------
+async function lerGuardado(p) {
+  try { const b = await ok(sb.storage.from('documentos').download(p)), fim = p.split('.').pop(), x = await lerDocumento(new File([b], 'documento.' + fim, { type: b.type || TIPOS_ARQ[fim] }), 'documento'); if (/^(Não consegui|PDF com senha)/.test(x.leu)) throw new Error(x.leu); return x; } finally { await fecharOcr(); }
+}
+function doDocumento(ent, x, v) { // v: o que está na tela. Só completa o vazio; na receita, a pessoa segue o nome ou o CPF do documento
+  const c = x.c, rec = ent === 'receitas', l = rec ? [['data_emissao', c.data], ['profissional', c.profissional], ['registro', c.registro], ['itens', c.itens]] : [['data_despesa', c.data], ['valor', c.valor], ['comprovante_numero', c.comprovante_numero], ['fornecedor', c.fornecedor]], poe = {}, dif = [];
+  const nu = s => norm(s).replace(/[^a-z0-9]/g, ''), igual = (k, a, b) => k === 'valor' ? lerNum(String(a)) === lerNum(String(b)) : k === 'comprovante_numero' ? +nu(a) === +nu(b) || nu(a) === nu(b) : nu(a) === nu(b);
+  for (const [k, novo] of l) { if (!novo) continue; const tem = String(v[k] ?? '').trim(); if (!tem) poe[k] = novo; else if (['data_emissao', 'data_despesa', 'valor', 'comprovante_numero'].includes(k) && !igual(k, tem, novo)) dif.push(({ data_emissao: 'data ', data_despesa: 'data ', valor: 'valor ', comprovante_numero: 'número ' })[k] + (k.startsWith('data') ? fmtData(novo) : novo)); }
+  const p = c.pessoa_id; if (p && String(v.pessoa_id || '') !== String(p)) { if (rec || !v.pessoa_id) poe.pessoa_id = p; else dif.push('pessoa ' + pessoa(p)?.nome); }
+  if (rec && p && !v.em_nome_ok) poe.em_nome_ok = true; if (rec && c.uso_continuo && !v.uso_continuo) poe.uso_continuo = true; return { poe, dif };
+}
 
 // ---------- conferir o CPF nas despesas já lançadas ----------
 // abre cada documento guardado e lê no aparelho; só marca quando acha o CPF da própria pessoa

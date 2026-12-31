@@ -140,7 +140,7 @@ const optar = (op, v) => op.map(o => { const [k, r] = Array.isArray(o) ? o : [o,
 const rotReceita = r => `${codRec(r)} · ${r.tipo} de ${fmtData(r.data_emissao) || 'sem data'} · ${quem(r) || 'sem pessoa'} · ${(r.itens || r.profissional || '').slice(0, 50)}`;
 const opReceitas = v => optar([['', '— escolha —'], ...D.receitas.filter(r => meu(r) && (naoAnexo(r) || r.id === Number(v))).map(r => [r.id, rotReceita(r)])], v);
 
-function abrirForm(ent, reg = null, preset = {}, aoSalvar) {
+function abrirForm(ent, reg = null, preset = {}, aoSalvar, lerJa) { // lerJa: lê o documento guardado assim que abre
   const E = ENT[ent], dono = !reg || meu(reg), cuida = dono || (CUIDA.includes(ent) && cuido(reg)), pode = cuida || ent === 'agenda';
   const minhas = D.pessoas.filter(p => meu(p) || (!reg && p.crianca && CUIDA.includes(ent))), v0 = reg ? { ...reg } : { pessoa_id: minhas[0]?.id, visibilidade: E.vis && casal() ? E.vis : 'eu', ...preset };
   if (ent === 'exames' && reg) v0._res = D.resultados.filter(r => r.exame_id === reg.id).sort((a, b) => a.id - b.id).map(linhaRes).join('\n');
@@ -172,9 +172,10 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar) {
     }
     return `<div class="${cls}" data-c="${k.c}"><label for="${i}">${k.r}${k.req ? ' *' : ''}</label>${h}${k.d ? `<div class="dica">${k.d}</div>` : ''}</div>`;
   };
+  const docGuardado = dono && reg && (ent === 'despesas' ? reg.comprovante_arquivo : ent === 'receitas' && naoAnexo(reg) && reg.arquivo);
   const rotulo = ent === 'receitas' && v0.tipo === 'Anexo' ? 'anexo' : E.nome, novo = E.fem === 0 || rotulo === 'anexo' ? 'Novo' : 'Nova';
   dlg.innerHTML = `<div class="dhead"><h2>${reg ? rotulo[0].toUpperCase() + rotulo.slice(1) : novo + ' ' + rotulo}</h2><button class="x" type="button" data-x aria-label="Fechar">×</button></div>
-    <div class="dbody">${reg ? listaPend(reg) : ''}<form class="grid" id="${id}" autocomplete="off" novalidate>${E.campos.map(campo).join('')}</form></div>
+    <div class="dbody">${docGuardado ? '<div class="linha"><button class="btn small" type="button" data-lerdoc>Ler dados do documento</button><small data-lido role="status" style="flex:1 1 200px"></small></div>' : ''}${reg ? listaPend(reg) : ''}<form class="grid" id="${id}" autocomplete="off" novalidate>${E.campos.map(campo).join('')}</form></div>
     <div class="dfoot">${reg && cuida ? '<button class="btn danger" type="button" data-del>Excluir</button>' : ''}
       ${reg && ent === 'agenda' ? '<button class="btn" type="button" data-ics>Pôr no celular</button>' : ''}<div class="sp"></div>
       <button class="btn" type="button" data-x>Fechar</button>${pode ? '<button class="btn primary" type="button" data-ok>Salvar</button>' : ''}</div>`;
@@ -192,6 +193,14 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar) {
     let im = $('.previa', caixa.parentElement); if (!im) { im = document.createElement('img'); im.className = 'previa'; im.alt = 'Foto escolhida: confira se está legível'; caixa.after(im); }
     const foto = leve.type.startsWith('image/'); im.classList.toggle('hidden', !foto); if (foto) { im.src = URL.createObjectURL(leve); im.onerror = () => im.classList.add('hidden'); }
   });
+  const lerDoc = async () => { // preenche só o que está vazio; o que está diferente é avisado
+    const b = $('[data-lerdoc]', dlg), s = $('[data-lido]', dlg); if (b.disabled) return; if (CG.andando || conferindoCpf) return s.textContent = 'Há outra leitura em andamento. Tente de novo daqui a pouco.';
+    b.disabled = true; s.textContent = 'Lendo o documento no seu aparelho. Foto pode levar um minuto…';
+    try { const x = await lerGuardado(docGuardado); if (!dlg.isConnected) return; const v = ler(), { poe, dif } = doDocumento(ent, x, v);
+      for (const [c, val] of Object.entries(poe)) { const e = $(`[name="${c}"]`, form); if (!e) continue; if (e.type === 'checkbox') e.checked = val; else e.value = val; sujo = true; }
+      visiveis(); const n = Object.keys(poe).filter(c => $(`[name="${c}"]`, form)).map(c => E.campos.find(k => k.c === c).r.replace(/ \(.*|,.*/, ''));
+      s.textContent = [n.length ? `Preenchido: ${n.join(', ')}. Confira com o documento e clique em Salvar.` : 'Não achei nada novo para preencher: complete olhando o documento.', dif.length && 'Diferente do que está aqui: ' + dif.join('; ') + '.'].filter(Boolean).join(' ');
+    } catch (e) { console.warn(e); s.textContent = 'Não consegui ler o documento: preencha olhando para ele.'; } finally { b.disabled = false; } };
   const fechar = async f => { if (!f && sujo && !await confirmar('Fechar sem salvar?', 'O que você digitou será perdido.', 'Fechar')) return; dlg.close(); dlg.remove(); };
   dlg.addEventListener('cancel', e => { e.preventDefault(); fechar(); }); dlg.addEventListener('close', () => dlg.remove());
   dlg.onclick = async e => {
@@ -199,7 +208,7 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar) {
     if ('x' in b.dataset) return fechar();
     if ('ver' in b.dataset) return abrirArquivo(b.dataset.ver);
     if ('foto' in b.dataset) return $(`[data-camera="${b.dataset.foto}"]`, form).click();
-    if ('ics' in b.dataset) return baixarIcs(reg);
+    if ('ics' in b.dataset) return baixarIcs(reg); if ('lerdoc' in b.dataset) return lerDoc();
     if ('novarec' in b.dataset) return abrirForm('receitas', null, { pessoa_id: Number(ler().pessoa_id) || minhas[0]?.id, itens: ler().descricao }, r => { $('[name=receita_id]', form).innerHTML = opReceitas(r.id); sujo = true; });
     if ('del' in b.dataset) { if (await confirmar(`Excluir ${rotulo}?`, 'Não dá para desfazer.')) await tentar(async () => {
       await ok(sb.from(ent).delete().eq('id', reg.id));
@@ -251,7 +260,7 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar) {
     const n = E.view ? (D[ent].find(r => r.id === salvo.id)?.pendencias || []).length : 0;
     toast(n ? `Salvo com ${plural(n, 'pendência', 'pendências')}.` : 'Salvo.'); aoSalvar?.(salvo); if (cpf || ent === 'despesas') conferirSozinho();
   }
-  dlg.showModal();
+  dlg.showModal(); if (lerJa && docGuardado) lerDoc();
 }
 // Despesa lançada por engano vira anexo, com o mesmo arquivo; o que estava preenchido vai para as observações
 function anexosDe(d) {
@@ -338,7 +347,7 @@ function escolherRec(d) {
       if ('anx' in s) { const a = s.anx !== '1'; s.anx = a ? '1' : ''; b.textContent = a ? 'Voltar às receitas' : 'Procurar nos Anexos'; $('#listaRec', dlg).innerHTML = (a ? '<p class="dica">O anexo escolhido passa a ser uma receita e sai da aba Anexos.</p>' : '') + html(a); return miniaturas(); }
       if ('nova' in s) { fim(); return abrirForm('receitas', null, { ...(d.pessoa_id ? { pessoa_id: d.pessoa_id } : {}), visibilidade: d.visibilidade }, r => tentar(async () => { await ligarRec(d, r); toast('Receita guardada e ligada à nota.'); })); }
       if (s.usa) { b.disabled = true; await tentar(async () => { await ligarRec(d, D.receitas.find(r => r.id === +s.usa)); fim(); const r = D.receitas.find(x => x.id === +s.usa);
-        if (r.pendencias.length) abrirForm('receitas', r); toast(r.pendencias.length ? 'Ligada. Agora complete o que falta na receita.' : 'Receita e nota ligadas.'); }); b.disabled = false; } });
+        if (r.pendencias.length || r.pessoa_id !== d.pessoa_id) abrirForm('receitas', r, {}, null, true); toast(r.pendencias.length ? 'Ligada. Agora confira os dados da receita.' : 'Receita e nota ligadas.'); }); b.disabled = false; } });
   const miniaturas = verMiniaturas(dlg);
 }
 // ---------- informar ou trocar o arquivo da nota ----------
@@ -363,7 +372,7 @@ function escolherNota(d) {
     async (b, _, fim) => { const s = b.dataset; if (s.ver) return abrirArquivo(s.ver);
       if ('pega' in s) { inp.toggleAttribute('capture', false); if (s.pega) inp.setAttribute('capture', 'environment'); return inp.click(); }
       if (s.usa) { const a = l.find(r => r.id === +s.usa); b.disabled = true; await tentar(async () => { await porNota(d, a.arquivo, a); await pronto(fim); }); b.disabled = false; } });
-  const inp = $('input[type=file]', dlg), pronto = async fim => { fim(); await atualizar(); const x = D.despesas.find(y => y.id === d.id); if (x) abrirForm('despesas', x); toast('Guardado. Confira o número, a data e o valor.'); };
+  const inp = $('input[type=file]', dlg), pronto = async fim => { fim(); await atualizar(); const x = D.despesas.find(y => y.id === d.id); if (x) abrirForm('despesas', x, {}, null, true); toast('Guardado. Confira o número, a data e o valor.'); };
   let indo = false; inp.onchange = () => { const f0 = inp.files[0]; if (!f0 || indo) return; indo = true; tentar(async () => { try {
     const f = await reduzirFoto(f0); if (f.size > 10485760) throw new Error('O arquivo passa de 10 MB.'); if (!/^(application\/pdf|image\/(jpeg|png|webp|heic))$/.test(f.type)) throw new Error('Use uma foto ou um PDF.');
     const p = `${eu}/${crypto.randomUUID()}.${(f.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5)}`; await ok(sb.storage.from('documentos').upload(p, f, { contentType: f.type }));
@@ -373,7 +382,7 @@ function escolherNota(d) {
 }
 function parDaNota(d) { // as duas metades do conjunto no cartão da despesa
   if (!meu(d) || d.situacao === 'Não pedir') return ''; const r = D.receitas.find(x => x.id === d.receita_id), cobra = pedidas().includes(d), s = cobra && sugestaoDe(d), falta = t => cobra ? `<span class="tag warn">${t}</span>` : ''; // aprovada ou paga: o que faltou não é mais cobrado
-  return `<div class="linha" style="margin:6px 0 0">${d.receita_id ? `<span class="tag ok">Receita ${r ? codRec(r) : ''} ✓</span>` : precisaRec(d) ? falta('Falta a receita') : ''}${d.comprovante_arquivo ? '<span class="tag ok">Nota ✓</span>' : falta('Falta a nota')}${cobra && podeRec(d) ? `<button class="btn small${precisaRec(d) && !d.receita_id ? ' primary' : ''}" data-escrec="${d.id}">${d.receita_id ? 'Trocar receita' : precisaRec(d) ? 'Informar receita' : 'Informar guia'}</button>` : ''}${cobra ? `<button class="btn small${d.comprovante_arquivo ? '' : ' primary'}" data-escnota="${d.id}">${d.comprovante_arquivo ? 'Trocar' : 'Informar'} ${nomeNota(d)}</button>` : ''}</div>`
+  return `<div class="linha" style="margin:6px 0 0">${d.receita_id ? `<span class="tag ok">Receita ${r ? codRec(r) : ''} ✓</span>` : precisaRec(d) ? falta('Falta a receita') : ''}${d.comprovante_arquivo ? '<span class="tag ok">Nota ✓</span>' : falta('Falta a nota')}${cobra && podeRec(d) ? `<button class="btn small${precisaRec(d) && !d.receita_id ? ' primary' : ''}" data-escrec="${d.id}">${d.receita_id ? 'Trocar receita' : precisaRec(d) ? 'Informar receita' : 'Informar guia'}</button>` : ''}${cobra && r && meu(r) && r.pendencias.length ? `<button class="btn small primary" data-abrir="receitas:${r.id}">Completar receita</button>` : ''}${cobra ? `<button class="btn small${d.comprovante_arquivo ? '' : ' primary'}" data-escnota="${d.id}">${d.comprovante_arquivo ? 'Trocar' : 'Informar'} ${nomeNota(d)}</button>` : ''}</div>`
     + (s ? `<div class="linha" style="margin:6px 0 0"><small>Pode ser a ${esc(rotReceita(s.r))} (${comoSugere(s)}).</small>${ver(s.r.arquivo, 'Ver receita')}<button class="btn small" data-ligar="${d.id}|${s.r.id}">Ligar</button></div>` : '');
 }
 const comPend = () => pedidas().filter(d => d.pendencias.length);
