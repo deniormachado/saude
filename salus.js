@@ -19,7 +19,7 @@ function lerListaSalus(texto) {
   return { pedidos, duvidas };
 }
 function cruzarSalus(texto) {
-  const { pedidos, duvidas } = lerListaSalus(texto), minhas = D.despesas.filter(d => meu(d) && d.situacao !== 'Não pedir'), usadas = new Set(), pares = [];
+  const { pedidos, duvidas } = lerListaSalus(texto), minhas = D.despesas.filter(d => meu(d) && d.situacao !== 'Não pedir' && !jaFoi(d)), usadas = new Set(), pares = [];
   pedidos.forEach((p, i) => minhas.forEach(d => { // o valor precisa bater; número, data, mês e pessoa desempatam
     if (d.valor == null || !p.valores.some(v => Math.abs(v - d.valor) < .005)) return; const mes = d.data_despesa?.slice(0, 7), nome = norm(pessoa(d.pessoa_id)?.nome);
     const num = norm(d.comprovante_numero), pts = (num.length > 2 && new RegExp(`(?<!\\d)${num.replace(/[^a-z0-9]/g, '\\$&')}(?!\\d)`).test(p.n) ? 4 : 0) + (p.datas.includes(d.data_despesa) ? 3 : 0) + (mes && (p.meses.length ? p.meses.includes(mes) : p.datas.some(x => x.startsWith(mes))) ? 2 : 0) + (d.data_envio && p.datas.includes(d.data_envio) ? 1 : 0) + (nome && p.n.includes(nome) ? 1 : 0);

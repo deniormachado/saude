@@ -148,6 +148,15 @@ await erro('par não inclui resultado', q(BETO, `insert into exame_resultados(ex
 await erro('resultado precisa de valor', q(ANA, `insert into exame_resultados(exame_id,nome) values($1,'X')`, [e1]), /check/);
 await q(ANA, 'delete from exames where id=$1', [e1]); t('excluir exame leva os resultados', (await q(ANA, 'select * from exame_resultados')).length === 1);
 
+// --- a mesma nota nos dois usuários
+{ const h = '0123456789abcdef0123456789abcdef01234567', nova = async (u, num, dt, sit, arq) => (await um(u, `insert into despesas(descricao,categoria,valor,data_despesa,comprovante_numero,situacao,comprovante_arquivo) values('Particular','Vacina',20,$2,$1,$3,$4) returning id`, [num, dt, sit, arq])).id;
+  const ve = async (u, id) => (await um(u, 'select no_conjuge from despesas_conferidas where id=$1', [id])).no_conjuge;
+  const a1 = await nova(ANA, '7001', '2026-09-18', 'Enviada', ANA + '/' + h + '.pdf'), a2 = await nova(ANA, '7002', '2026-09-18', 'A enviar', null), a3 = await nova(ANA, '7003', '2026-09-18', 'Não pedir', null), a4 = await nova(ANA, '12', '2026-09-18', 'Enviada', null);
+  const b1 = await nova(BETO, '1', '2026-09-18', 'A enviar', BETO + '/' + h + '.pdf'), b2 = await nova(BETO, '07.002', '2026-09-18', 'A enviar', null), b3 = await nova(BETO, '7003', '2026-09-18', 'A enviar', null), b4 = await nova(BETO, '7001', '2026-09-19', 'A enviar', null), b5 = await nova(BETO, '12', '2026-09-18', 'A enviar', null), b6 = await nova(BETO, null, '2026-09-18', 'A enviar', null);
+  const x = await ve(BETO, b1); t('mesmo arquivo: mostra a que já foi', x?.id === a1 && x.situacao === 'Enviada' && Object.keys(x).length === 5, x); t('mesmo número e data', (await ve(BETO, b2))?.id === a2); t('vale para os dois lados', (await ve(ANA, a1))?.id === b1);
+  t('sem relação: outra data, número curto, sem número e não pedir', (await Promise.all([b3, b4, b5, b6].map(i => ve(BETO, i)))).every(v => v === null)); t('a nota do cônjuge segue sem aparecer', (await q(BETO, 'select 1 from despesas_conferidas where id = any($1)', [[a1, a2, a3, a4]])).length === 0);
+  const c1 = await nova(CAIO, '7001', '2026-09-18', 'A enviar', CAIO + '/' + h + '.pdf'); t('quem não é do casal não vê nada', (await ve(CAIO, c1)) === null); await db.query('delete from despesas where id = any($1)', [[a1, a2, a3, a4, b1, b2, b3, b4, b5, b6, c1]]); }
+
 // --- desfazer vínculo
 await q(BETO, `update casais set status='encerrado' where status='ativo'`);
 t('desfeito, para de ver', (await q(BETO, 'select * from agenda')).length === 0 && (await q(BETO, 'select * from despesas_conferidas')).length === 0);

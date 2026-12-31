@@ -50,7 +50,7 @@ async function lerFoto(f) {
   const b = await createImageBitmap(f), e = Math.min(1, 2400 / Math.max(b.width, b.height)), tela = document.createElement('canvas'); tela.width = b.width * e; tela.height = b.height * e;
   tela.getContext('2d').drawImage(b, 0, 0, tela.width, tela.height); b.close(); const t = await lerImagem(tela); tela.width = 0; return t;
 }
-const LEITURA = 10; // muda quando a leitura melhora: o que foi lido antes pode ser relido
+const LEITURA = 11; // muda quando a leitura melhora: o que foi lido antes pode ser relido
 async function lerDocumento(f, onde) {
   let texto = '', leu = '', img = false;
   try {
@@ -98,8 +98,9 @@ const SO_SANGUE = /hemograma|leucograma|eritrograma|hematocrito|coagulograma|col
 const ehSangue = t => /(material|amostra)[^\n]{0,20}\b(sangue(?! oculto)|soro|plasma)\b/.test(t) || SO_SANGUE.test(t) || TALVEZ_SANGUE.test(t) && !/(material|exame|amostra|tipo|qualitativo|rotina)[^\n]{0,12}urina|urina (de )?24|\beas\b|fezes|escarro|sangue oculto/.test(t);
 const deLaboratorio = t => (t.match(/valor(es)? de referencia|\bmetodo\b|material:|liberad|\bcrbm\b|\bcrf\b/g) || []).length > 2; // jeito de laudo de laboratório
 function acharValor(t) {
+  const nfse = /(?:^|\n)valor total da nfs-?e\b[^\n\d]*\n[^\n\d]*(\d{1,3}(?:\.\d{3})+,\d{2}|\d+,\d{2})(?!\d)/.exec(t); if (nfse) return nfse[1]; // nota nacional de serviço: o valor fica na linha de baixo do título, e antes dele vêm os totais do IBS e da CBS
   for (const r of ['valor total', 'total a pagar', 'valor a pagar', 'valor liquido', 'valor pago', 'valor recebido', 'valor dos? servicos?', 'total', 'valor']) {
-    const m = [...t.matchAll(new RegExp(`\\b${r}\\b([^\\d]{0,30})(\\d{1,3}(?:\\.\\d{3})+,\\d{2}|\\d+,\\d{2})(?!\\d)`, 'g'))].filter(x => !/tribut|impost|desconto|aprox|deduc|iss|base/.test(x[1])); if (m.length) return m.at(-1)[2];
+    const m = [...t.matchAll(new RegExp(`\\b${r}\\b([^\\d]{0,30})(\\d{1,3}(?:\\.\\d{3})+,\\d{2}|\\d+,\\d{2})(?!\\d)`, 'g'))].filter(x => !/tribut|impost|desconto|aprox|deduc|iss|base|apurad|\b[ic]bs\b/.test(x[1])); if (m.length) return m.at(-1)[2];
   }
   return '';
 }
