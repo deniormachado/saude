@@ -186,13 +186,13 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar, lerJa) { // lerJa: l�
   const visiveis = () => { const v = ler(); E.campos.forEach(k => k.se && $(`[data-c="${k.c || k.sc}"]`, form)?.classList.toggle('hidden', !k.se(v))); $('[data-c="visibilidade"]', form)?.classList.toggle('hidden', segue(v)); };
   visiveis(); form.addEventListener('change', visiveis);
   let sujo = false; form.addEventListener('input', () => sujo = true);
-  $$('input[type=file]', form).forEach(inp => inp.onchange = async () => { // a foto da câmera vai para o campo do arquivo, já reduzida
-    const f = inp.files[0], alvo = $(`[name="${inp.dataset.camera || inp.name}"]`, form), caixa = alvo.closest('.anexo'), b = $('[data-ok]', dlg); if (!f) return;
+  $$('input[type=file]', form).forEach(inp => { pegarComOrigem(inp); inp.onchange = async e => { // a foto da câmera vai para o campo do arquivo, já reduzida
+    const f = inp.files[0], alvo = $(`[name="${inp.dataset.camera || inp.name}"]`, form), caixa = alvo.closest('.anexo'), b = $('[data-ok]', dlg); if (!f) return; alvo.origem = origemDe(inp, e);
     b.disabled = true; const leve = await reduzirFoto(f); b.disabled = false;
     const dt = new DataTransfer(); dt.items.add(leve); alvo.files = dt.files; if (inp !== alvo) inp.value = '';
     let im = $('.previa', caixa.parentElement); if (!im) { im = document.createElement('img'); im.className = 'previa'; im.alt = 'Foto escolhida: confira se está legível'; caixa.after(im); }
     const foto = leve.type.startsWith('image/'); im.classList.toggle('hidden', !foto); if (foto) { im.src = URL.createObjectURL(leve); im.onerror = () => im.classList.add('hidden'); }
-  });
+  }; });
   const lerDoc = async () => { // preenche só o que está vazio; o que está diferente é avisado
     const b = $('[data-lerdoc]', dlg), s = $('[data-lido]', dlg); if (b.disabled) return; if (CG.andando || conferindoCpf) return s.textContent = 'Há outra leitura em andamento. Tente de novo daqui a pouco.';
     b.disabled = true; s.textContent = 'Lendo o documento no seu aparelho. Foto pode levar um minuto…';
@@ -247,7 +247,7 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar, lerJa) { // lerJa: l�
     if (ent === 'despesas' && preset.agenda_id && !reg) o.agenda_id = preset.agenda_id;
     if (ent === 'despesas' && reg?.cpf_ok && o.cpf_ok && (o.pessoa_id !== reg.pessoa_id || novos.some(([c]) => c === 'comprovante_arquivo'))) o.cpf_ok = false; // mudou a pessoa ou o documento: conferir de novo
     if (ent === 'despesas' && o.comprovante_numero && (!reg || o.comprovante_numero !== reg.comprovante_numero || o.data_despesa !== reg.data_despesa)) { const r = notaRepetida(o.comprovante_numero, o.data_despesa, reg?.id); if (r && !await confirmar('Nota já lançada?', `A ${codNota(r)} (${r.descricao}) tem o mesmo número e a mesma data. Situação: ${r.situacao}.`, 'Salvar assim mesmo')) return; }
-    const enviados = [];
+    const vindos = novos.map(([c]) => [c, $(`[name="${c}"]`, form).origem]).filter(x => x[1]), guardar = await liberarOrigens(vindos.map(x => x[1])), enviados = [];
     let salvo;
     try {
       for (const [c, f] of novos) { const p = `${eu}/${crypto.randomUUID()}.${(f.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5)}`;
@@ -260,9 +260,9 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar, lerJa) { // lerJa: l�
       const antigos = reg ? D.resultados.filter(r => r.exame_id === reg.id).map(r => r.id) : [];
       if (res.length) await ok(sb.from('exame_resultados').insert(res.map(r => ({ ...r, exame_id: salvo.id }))));
       if (antigos.length) await ok(sb.from('exame_resultados').delete().in('id', antigos)); }
-    await fechar(true); await atualizar();
+    await fechar(true); await atualizar(); const onde = guardar ? ' ' + await guardarNovos(vindos.map(([c, x]) => [o[c], x])) : '';
     const n = E.view ? (D[ent].find(r => r.id === salvo.id)?.pendencias || []).length : 0;
-    toast(n ? `Salvo com ${plural(n, 'pendência', 'pendências')}.` : 'Salvo.'); aoSalvar?.(salvo); if (cpf || ent === 'despesas') conferirSozinho();
+    toast((n ? `Salvo com ${plural(n, 'pendência', 'pendências')}.` : 'Salvo.') + onde); aoSalvar?.(salvo); if (cpf || ent === 'despesas') conferirSozinho();
   }
   dlg.showModal(); if (lerJa && docGuardado) lerDoc();
 }
@@ -379,12 +379,12 @@ function escolherNota(d) {
     async (b, _, fim) => { const s = b.dataset; if (s.ver) return abrirArquivo(s.ver);
       if ('pega' in s) { inp.toggleAttribute('capture', false); if (s.pega) inp.setAttribute('capture', 'environment'); return inp.click(); }
       if (s.usa) { const a = l.find(r => r.id === +s.usa); b.disabled = true; await tentar(async () => { await porNota(d, a.arquivo, a); await pronto(fim); }); b.disabled = false; } });
-  const inp = $('input[type=file]', dlg), pronto = async fim => { fim(); await atualizar(); const x = D.despesas.find(y => y.id === d.id); if (x) abrirForm('despesas', x, {}, null, true); toast('Guardado. Confira o número, a data e o valor.'); };
-  let indo = false; inp.onchange = () => { const f0 = inp.files[0]; if (!f0 || indo) return; indo = true; tentar(async () => { try {
+  const inp = $('input[type=file]', dlg), pronto = async (fim, novo) => { fim(); await atualizar(); const onde = novo ? ' ' + await guardarNovos([novo]) : '', x = D.despesas.find(y => y.id === d.id); if (x) abrirForm('despesas', x, {}, null, true); toast('Guardado. Confira o número, a data e o valor.' + onde); };
+  let indo = false; pegarComOrigem(inp); inp.onchange = e => { const org = origemDe(inp, e); const f0 = inp.files[0]; if (!f0 || indo) return; indo = true; tentar(async () => { try {
     const f = await reduzirFoto(f0); if (f.size > 10485760) throw new Error('O arquivo passa de 10 MB.'); if (!/^(application\/pdf|image\/(jpeg|png|webp|heic))$/.test(f.type)) throw new Error('Use uma foto ou um PDF.');
-    const p = `${eu}/${crypto.randomUUID()}.${(f.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5)}`; await ok(sb.storage.from('documentos').upload(p, f, { contentType: f.type }));
+    const guardar = await liberarOrigens([org]), p = `${eu}/${crypto.randomUUID()}.${(f.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5)}`; await ok(sb.storage.from('documentos').upload(p, f, { contentType: f.type }));
     try { await porNota(d, p); } catch (e) { await sb.storage.from('documentos').remove([p]); throw e; }
-    await pronto(() => { dlg.close(); dlg.remove(); }); } finally { indo = false; inp.value = ''; } }); };
+    await pronto(() => { dlg.close(); dlg.remove(); }, guardar && [p, org]); } finally { indo = false; inp.value = ''; } }); };
   verMiniaturas(dlg);
 }
 // receita e nota de pessoas diferentes: um clique acerta a que está errada
@@ -608,7 +608,7 @@ const TELAS = {
       + btDesc() + (faltaCpf().length ? `<div class="linha"><button class="btn small" data-confcpf>Conferir CPF nos documentos (${faltaCpf().length})</button></div>` : '')
       + (V.filtro === 'semnota' && nr.length ? '<h3 style="margin:0 0 8px">Receitas esperando a nota</h3>' + listaReceitas(nr, '') : '') + (V.filtro === 'semnota' && nr.length && !q('semnota') ? '' : `<div class="painel">${D.despesas.filter(F[V.filtro]).map(d => `<div class="item"><div class="c"><button class="abre" data-abrir="despesas:${d.id}">${esc(d.descricao)}</button> ${tagVis(d)}${meu(d) ? ` <span class="tag">${codNota(d)}</span>` : ''} <span class="tag ${cor[d.situacao]}">${d.situacao}</span> ${d.situacao === 'A enviar' && !d.pendencias.length ? '<span class="tag ok">Completa</span>' : ''}
         ${legenda('despesas', d, `${esc(d.categoria)} · ${fmtData(d.data_despesa) || 'sem data'}${quem(d) ? ' · ' + esc(quem(d)) : ''}${d.fornecedor ? ' · ' + esc(d.fornecedor) : ''}`, esc([d.categoria, d.fornecedor].filter(Boolean).join(' · ')))}${parDaNota(d)}${pd(d)}</div><div class="a"><b>${d.valor ? fmtR$(d.valor) : ''}</b>${meu(d) ? verDesp(d) + editar('despesas', d) + (d.situacao === 'A enviar' && d.pendencias.length ? `<button class="btn small" data-naodesp="${d.id}">Não é despesa</button>` : '') : ''}${meu(d) && ['A enviar', 'Devolvida'].includes(d.situacao) ? `<button class="btn small${d.pendencias.length ? '' : ' primary'}" data-enviada="${d.id}">Marcar como enviada</button>` : ''}</div></div>`).join('') || vazio('Nada por aqui.')}</div>`) + `
-      ${V.filtro === 'prontas' ? '<p class="dica"><b>Ao pedir:</b> um pedido para cada nota, junto com a receita dela, mesmo que a receita já tenha ido em outro pedido. O mês da despesa é o mês da nota.</p>' : ''}<p class="dica">O pedido é feito por você em <a href="https://apps.tjrs.jus.br/salus" target="_blank" rel="noopener">apps.tjrs.jus.br/salus</a>, menu Solicitações, Despesas extraordinárias. Este site só confere e organiza os documentos.${pastaPadrao() ? ` Anexe a nota e a receita a partir da sua pasta padrão: <b style="overflow-wrap:anywhere">${esc(pastaPadrao())}</b>, subpasta ${SUBPASTAS.nota}.` : ''}</p>`;
+      ${V.filtro === 'prontas' ? '<p class="dica"><b>Ao pedir:</b> um pedido para cada nota, junto com a receita dela, mesmo que a receita já tenha ido em outro pedido. O mês da despesa é o mês da nota.</p>' : ''}<p class="dica">O pedido é feito por você em <a href="https://apps.tjrs.jus.br/salus" target="_blank" rel="noopener">apps.tjrs.jus.br/salus</a>, menu Solicitações, Despesas extraordinárias. Este site só confere e organiza os documentos.${lugarPadrao() ? ` Anexe a nota e a receita a partir da sua pasta padrão: <b style="overflow-wrap:anywhere">${esc(lugarPadrao())}</b>, subpasta ${SUBPASTAS.nota}.` : ''}</p>`;
   },
   fichas() {
     const linha = (r, v) => v ? `<div><span class="lbl">${r}</span><div style="white-space:pre-wrap">${esc(v)}</div></div>` : '';

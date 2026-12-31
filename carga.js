@@ -369,12 +369,11 @@ function baseDe(pasta) { // o endereço informado ou, quando a pasta faz parte d
   const e = enderecos()[pasta], p = pastaPadrao(); if (e || !p || !pasta) return e || ''; const b = p.startsWith('/') ? '/' : '\\', l = p.split(b), i = l.findLastIndex(x => mesmo(x, pasta)); return i < 0 ? '' : l.slice(0, i + 1).join(b);
 }
 function subpastaDe(h) { // a receita que tem nota, ou que espera uma, fica junto das notas
-  if (!h) return ''; const tem = (l, c) => l.find(r => meu(r) && r[c]?.includes(h)); if (tem(D.despesas, 'comprovante_arquivo')) return SUBPASTAS.nota; if (tem(D.exames, 'arquivo')) return SUBPASTAS.exame;
-  const r = tem(D.receitas, 'arquivo'); return !r ? '' : r.tipo === 'Anexo' ? SUBPASTAS.anexo : r.ressarcir || notasDe(r).length ? SUBPASTAS.nota : SUBPASTAS.receita;
+  const [ent, r] = registroDe(h) || []; return !r ? '' : ent === 'despesas' ? SUBPASTAS.nota : ent === 'exames' ? SUBPASTAS.exame : r.tipo === 'Anexo' ? SUBPASTAS.anexo : r.ressarcir || notasDe(r).length ? SUBPASTAS.nota : SUBPASTAS.receita;
 }
 function paraPadrao() { // [arquivo, subpasta] do que já foi lançado e está fora da pasta padrão
-  const p = pastaPadrao(), m = new Map(); if (!p) return []; const b = p.startsWith('/') ? '/' : '\\', dentro = (p + b).normalize('NFC').toLowerCase();
-  for (const [o, motivo, , h] of CG.fora) { if (motivo !== 'já lançado' || naLixeira('/' + o)) continue; const s = subpastaDe(h), e = baseDe(pastaDe(o)); if (s && !(e && enderecoDe(o, e).normalize('NFC').toLowerCase().startsWith(dentro))) m.set(o, s); }
+  const m = new Map(); if (!lugarPadrao()) return [];
+  for (const [o, motivo, , h] of CG.fora) { if (motivo !== 'já lançado' || naLixeira('/' + o)) continue; const s = subpastaDe(h); if (s && !dentroPadrao(o)) m.set(o, s); }
   return [...m];
 }
 function comandoPadrao(l, raiz) { // [endereço, subpasta]; não passa por cima de outro arquivo, leva o .md e anota de onde veio
@@ -395,6 +394,7 @@ async function copiarPadrao() {
   await levar(comandoPadrao(l.map(([o, s]) => [enderecoDe(o, baseDe(pastaDe(o))), s]), r), 'Comando copiado. Abra o PowerShell, cole e tecle Enter.'); desenhar();
 }
 function painelPadrao() {
+  if (podeMover) return painelMover();
   const p = pastaPadrao(), n = paraPadrao().length;
   return `<div class="painel"${n || !p ? ' style="border-color:var(--accent)"' : ''}><div class="linha" style="margin:0"><div style="flex:1 1 260px"><b>${!p ? 'Escolha a sua pasta padrão' : n ? plural(n, 'arquivo lançado está fora da pasta padrão', 'arquivos lançados estão fora da pasta padrão') : 'Pasta padrão'}</b><p class="dica" style="margin:4px 0 0;overflow-wrap:anywhere">${!p ? 'O que for lançado de outra pasta passa a ser movido para ela.' : esc(p) + (n ? '. O comando move cada um para a subpasta do assunto e anota de onde veio.' : '')}</p></div><button class="btn${p ? ' small' : ''}" data-padrao>${p ? 'Trocar' : 'Escolher'}</button>${n ? '<button class="btn primary" data-mover-padrao>Copiar comando para mover</button>' : ''}</div></div>`;
 }
@@ -513,6 +513,7 @@ async function limparArquivos() { // tira os arquivos que já saíram da lista
   try { const ks = await local('readonly', s => s.getAllKeys(meusLocais())); await local('readwrite', s => { ks.forEach(k => { if (k.startsWith(chave('arq|')) && !usados.has(k)) s.delete(k); }); }); } catch (e) { console.warn(e); }
 }
 async function recuperarLista() {
+  await carregarPastas();
   try {
     const faixa = IDBKeyRange.bound(chave('arq|'), chave('arq|\uffff')), [g, ks, fs] = await Promise.all([local('readonly', s => s.get(chave('lista'))), local('readonly', s => s.getAllKeys(faixa)), local('readonly', s => s.getAll(faixa))]), arq = new Map(ks.map((k, i) => [k, fs[i]])), docs = [];
     for (const d of g?.docs || []) { const f = jaNoSite(d.h) ? null : arq.get(chave('arq|' + d.h)); if (f) docs.push({ ...d, c: { ...d.c, laboratorio: labGuardado(d.c?.laboratorio), _res: limparRes(d.c?._res) }, f }); }
@@ -550,7 +551,7 @@ async function lerPasta(lista) { // soma ao que já está na lista: dá para esc
     if (/\.md$/i.test(f.name)) return void mds.push([onde, f]);
     if (!mime || !f.size) return void CG.fora.push([onde, 'tipo de arquivo não aceito']); if (f.size > 26214400) return void CG.fora.push([onde, 'arquivo grande demais']);
     try {
-      const h = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await f.arrayBuffer()))].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 40);
+      const h = await codigoArq(f);
       const velho = vistos.get(h); if (velho && velho !== onde && pastaDe(onde) && pastaDe(velho) === pastaDe(onde) && !vivos.has(min(velho))) { trocouNome(h, velho, onde, new File([f], f.name, { type: mime })); vistos.set(h, onde); guardarLista(); return; }
       if (vistos.has(h)) { if (vistos.get(h) !== onde) CG.fora.push([onde, 'repetido: igual a ' + vistos.get(h), vistos.get(h)]); return; } vistos.set(h, onde); if (jaNoSite(h)) return void CG.fora.push([onde, 'já lançado', undefined, h]); // a mesma pasta de novo continua de onde parou
       const arq = new File([f], f.name, { type: mime }), md = mdDe.get(chaveMd(onde)), pelo = md && await lerPeloMd(arq, onde, md), d = { f: arq, onde, h, ...pelo || await lerDocumento(arq, onde) }; if (pelo) comMd++; CG.docs.push(d); guardarLista();
@@ -654,7 +655,7 @@ TELAS.carga = () => {
   const fora = CG.fora.length ? `<details class="painel"><summary>Ficaram de fora (${CG.fora.length})</summary>${CG.fora.slice(0, 300).map(([o, m]) => `<div class="item"><div class="c">${esc(o)}<small>${esc(m)}</small></div></div>`).join('')}</details>` : '';
   const campo = `<input type="file" id="pasta" class="hidden" multiple ${toque ? 'accept="application/pdf,image/*"' : 'webkitdirectory'}>`;
   const escolha = `<div class="painel"><p style="margin-top:0">Escolha ${toque ? 'os arquivos' : 'uma pasta do computador'} com receitas, notas e exames (PDF ou foto).${toque ? '' : ' As subpastas entram junto. Para várias pastas, arraste todas para cá de uma vez ou adicione uma depois da outra.'} O site identifica cada documento, preenche o que conseguir ler e mostra o que falta.</p><p class="dica">A leitura é feita no seu aparelho. Nada é enviado até você clicar em Lançar.${toque ? '' : ' O navegador pode falar em "fazer upload" da pasta: é só a permissão para ler.'}</p>
-    ${campo}<button class="btn primary" data-pasta>${toque ? 'Escolher arquivos' : 'Escolher pasta'}</button></div>`;
+    ${campo}<button class="btn primary" data-pasta>${toque ? 'Escolher arquivos' : 'Escolher pasta'}</button>${podeMover ? ' <button class="btn small" data-pasta-ler>Escolher só para leitura</button><p class="dica">Se o navegador recusar a pasta (acontece com Downloads, Documentos e Área de trabalho), arraste-a para cá ou use “só para leitura”.</p>' : ''}</div>`;
   const lx = paraLixeira().length, nDesp = CG.docs.filter(d => d.desp).length, desps = lx ? `<div class="painel"><div class="linha" style="margin:0"><div style="flex:1 1 260px"><b>${plural(lx, 'arquivo para a Lixeira', 'arquivos para a Lixeira')}</b> (${[nDesp && plural(nDesp, 'desprezado', 'desprezados'), lx > nDesp && plural(lx - nDesp, 'repetido', 'repetidos')].filter(Boolean).join(' e ')})<p class="dica" style="margin:4px 0 0">${matchMedia('(pointer:coarse)').matches ? 'No computador, mova' : 'O comando move'} cada arquivo para uma subpasta "${LIXEIRA}", dentro da pasta onde ele está. Nada é apagado, e as próximas leituras pulam essa subpasta. Para voltar atrás, tire o arquivo de lá.</p></div>${matchMedia('(pointer:coarse)').matches ? '' : '<button class="btn" data-comando>Copiar comando para mover</button>'}</div></div>` : '';
   const nRen = toque ? 0 : paraRenomear().length, ren = nRen ? `<div class="painel"><div class="linha" style="margin:0"><div style="flex:1 1 260px"><b>${plural(nRen, 'arquivo fora do nome padrão', 'arquivos fora do nome padrão')}</b><p class="dica" style="margin:4px 0 0">Padrão: código, data, tipo, pessoa e descrição. O código é o mesmo do site e entra depois de lançar. Só aparecem os que têm tipo, data e pessoa. Você confere antes.</p></div><button class="btn" data-renomear-todos>Padronizar nomes</button></div></div>` : '', desf = !toque && CG.nomes.length ? `<div class="painel"><div class="linha" style="margin:0"><div style="flex:1 1 260px"><b>${plural(CG.nomes.length, 'arquivo renomeado', 'arquivos renomeados')}</b><p class="dica" style="margin:4px 0 0">Dá para voltar ao nome anterior. Você escolhe quais.</p></div><button class="btn" data-desfazer-nomes>Desfazer nomes</button></div></div>` : '';
   const padrao = toque ? '' : painelPadrao();
@@ -729,9 +730,10 @@ async function lancarDoc(d) {
 }
 async function lancarTudo() {
   const l = [...prontos()].sort((a, b) => (a.tipo === 'Despesa') - (b.tipo === 'Despesa')); if (CG.andando || !await confirmar(`Lançar ${plural(l.length, 'documento', 'documentos')}?`, `${CG.filtro === 'todos' ? '' : `Só o filtro "${nomeFiltro()}". `}${CG.de || CG.ate ? `Datas${CG.de ? ' de ' + fmtData(CG.de) : ''}${CG.ate ? ' até ' + fmtData(CG.ate) : ''}. ` : ''}${tamanho(l)} no total. ` + 'Os arquivos serão guardados no site, visíveis só para você. O que faltar aparece como pendência.', 'Lançar')) return;
-  let feitos = 0; const falhas = [], prontas = new Set(); CG.parar = false;
+  const mover = dirPadrao && await autorizar(dirPadrao); let feitos = 0; const falhas = [], prontas = new Set(); CG.parar = false;
   for (const d of l) { if (CG.parar) break; andar(`Lançando ${feitos + falhas.length + 1} de ${l.length}`); try { if (!jaNoSite(d.h)) await lancarDoc(d); feitos++; prontas.add(d); } catch (e) { console.error(e); falhas.push(`${d.onde}: ${explicar(e)}`); } }
   prontas.forEach(d => { if (pastaDe(d.onde)) CG.fora.push([d.onde, 'já lançado', undefined, d.h]); }); CG.docs = CG.docs.filter(d => !prontas.has(d)); CG.andando = ''; await gravarLista(); await limparArquivos(); await tentar(carregar); desenhar(); toast(`${plural(feitos, 'lançado', 'lançados')}.${falhas.length ? ` ${plural(falhas.length, 'falhou', 'falharam')}.` : ''}`);
+  if (mover && prontas.size) { const so = new Set([...prontas].map(d => d.onde)), soltos = [...prontas].filter(d => !pastaDe(d.onde)); if (paraPadrao().some(([o]) => so.has(o))) await moverParaPadrao(so); if (soltos.length) toast(await guardarNovos(soltos.map(d => [d.h, { f: d.f }]))); }
   if (falhas.length) janela('Não foram lançados', `<ul>${falhas.map(x => `<li>${esc(x)}</li>`).join('')}</ul><p class="dica">Continuam na lista, para tentar de novo.</p>`);
 }
 $('#tela').addEventListener('input', e => { // guarda o que foi digitado e atualiza só o aviso, sem redesenhar a tela
@@ -748,7 +750,9 @@ $('#tela').addEventListener('change', e => {
 });
 $('#tela').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;
-  if ('pasta' in b.dataset) $('#pasta').click();
+  if ('pasta' in b.dataset) podeMover ? escolherOrigem() : $('#pasta').click();
+  if ('pastaLer' in b.dataset) $('#pasta').click();
+  if ('baixarFaltam' in b.dataset) baixarFaltam();
   if (b.dataset.outranota) { CG.docs[b.dataset.outranota].c.outraNota = true; guardarLista(); const y = scrollY; desenhar(); scrollTo(0, y); return; }
   if ('pastaNova' in b.dataset && await confirmar('Limpar a lista?', 'O que ainda não foi lançado sai da lista. Os arquivos do computador não mudam.', 'Limpar')) { CG.docs = []; CG.fora = []; CG.nomes = []; CG.filtro = 'todos'; CG.grupo = CG.de = CG.ate = ''; CG.abertos.clear(); desenhar(); await gravarLista(); await limparArquivos(); }
   if ('parar' in b.dataset) { CG.parar = true; b.disabled = true; b.textContent = 'Parando…'; }
@@ -763,8 +767,8 @@ $('#tela').addEventListener('click', async e => {
   if ('desp' in b.dataset) { const d = CG.docs[b.dataset.desp], sim = !d.desp, y = scrollY; desprezar(d, sim); guardarLista(); desenhar(); scrollTo(0, y); toast(sim ? 'Desprezado. Está no filtro Desprezados.' : 'De volta à lista.'); }
   if ('despTodos' in b.dataset) { const l = filtrados(); if (await confirmar(`Desprezar ${plural(l.length, 'documento', 'documentos')}?`, `Todos os do filtro "${nomeFiltro()}"${CG.de || CG.ate ? ' na faixa de datas escolhida' : ''}, em todas as páginas. Os arquivos não são apagados, e dá para voltar atrás no filtro Desprezados.`, 'Desprezar')) { l.forEach(d => desprezar(d, true)); CG.filtro = 'todos'; CG.pag = 0; guardarLista(); desenhar(); } }
   if ('comando' in b.dataset) copiarComando();
-  if ('moverPadrao' in b.dataset) copiarPadrao();
-  if ('padrao' in b.dataset && await pedirPadrao()) desenhar();
+  if ('moverPadrao' in b.dataset) podeMover ? moverParaPadrao() : copiarPadrao();
+  if ('padrao' in b.dataset && await (podeMover ? escolherPadrao() : pedirPadrao())) desenhar();
   if ('renomear' in b.dataset) { const d = CG.docs[b.dataset.renomear], novo = nomeDoDoc(d); if (!novo) toast('Para padronizar o nome, preencha o tipo, a data e para quem é.'); else if (jaTemNome(d.onde, novo)) toast('O arquivo já está com esse nome.'); else abrirRenomear([{ onde: d.onde, novo, h: d.h, duvida: ['texto', 'nome'].includes(d.dataDe) }]); }
   if ('desfazerNomes' in b.dataset) abrirDesfazer();
   if ('renomearTodos' in b.dataset) abrirRenomear(paraRenomear());
@@ -780,6 +784,7 @@ $('#tela').addEventListener('click', async e => {
 
 ['dragover', 'drop'].forEach(t => document.addEventListener(t, async e => { // arrastar pastas ou arquivos para a tela da carga
   if (aba !== 'carga' || !e.dataTransfer?.types.includes('Files')) return; e.preventDefault(); if (t !== 'drop' || CG.andando || $('dialog[open]')) return;
-  const itens = [...e.dataTransfer.items].map(i => i.webkitGetAsEntry?.()).filter(Boolean); if (!itens.length) return; // precisa ser lido já, antes de qualquer espera
+  const itens = [...e.dataTransfer.items].map(i => i.webkitGetAsEntry?.()).filter(Boolean); if (!itens.length) return; const hs = podeMover ? [...e.dataTransfer.items].map(i => i.getAsFileSystemHandle?.()) : []; // precisa ser lido já, antes de qualquer espera
+  for (const p of hs) try { const h = await p; if (h?.kind === 'directory') await novaOrigem(h); } catch (x) { console.warn(x); }
   andar('Abrindo as pastas'); const l = await abrirPastas(itens); CG.andando = ''; await lerPasta(l);
 }));

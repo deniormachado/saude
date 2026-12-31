@@ -16,7 +16,8 @@ async function api(u, o) { // imita o que o PostgREST faz, inclusive a conversã
   const r = (await como(db, u, `with x as (${sql}) select coalesce(json_agg(x),'[]') j from x`, a))[0].j;
   if (o.um) { if (r.length !== 1) throw new Error('Cannot coerce the result to a single JSON object'); return r[0]; } return r;
 }
-const falso = `window.supabase={createClient(){const u=new URLSearchParams(location.search).get('u');
+const falso = `if(new URLSearchParams(location.search).has('pasta')){window.fila=[];window.showDirectoryPicker=async()=>fila.shift();window.showOpenFilePicker=async()=>[fila.shift()]} // com &pasta: janelas de escolha de mentira, que entregam o que o teste puser na fila (pastas do disco à parte do navegador)
+window.supabase={createClient(){const u=new URLSearchParams(location.search).get('u');
 const chama=async(c,b)=>{try{const r=await fetch(c+'?u='+u,{method:'POST',body:b});return await r.json()}catch(e){return{data:null,error:{message:String(e)}}}};
 const q=o=>({select(){o.op?o.ret=1:o.op='select';return this},insert(v){o.op='insert';o.v=v;return this},update(v){o.op='update';o.v=v;return this},delete(){o.op='delete';return this},
 eq(c,v){(o.f??=[]).push(['eq',c,v]);return this},gte(c,v){(o.f??=[]).push(['gte',c,v]);return this},in(c,v){(o.f??=[]).push(['in',c,v]);return this},order(c,x){(o.o??=[]).push([c,x?.ascending!==false]);return this},limit(n){o.l=n;return this},range(a,b){o.p=a;o.l=b-a+1;return this},single(){o.um=1;return this},
@@ -35,7 +36,7 @@ http.createServer(async (rq, rs) => {
     }
     if (url.pathname.startsWith('/arq/')) { const a = arquivos.get(url.pathname.slice(5)); rs.writeHead(a ? 200 : 404, { 'content-type': a?.[0] || 'text/plain' }); return rs.end(a?.[1] || 'não achei'); }
     if (url.pathname === '/falso.js') { rs.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' }); return rs.end(falso); }
-    const f = { '/': 'index.html', '/app.js': 'app.js', '/carga.js': 'carga.js', '/salus.js': 'salus.js', '/copia.js': 'copia.js' }[url.pathname]; if (!f) { rs.writeHead(404); return rs.end(); }
+    const f = { '/': 'index.html', '/app.js': 'app.js', '/carga.js': 'carga.js', '/pasta.js': 'pasta.js', '/salus.js': 'salus.js', '/copia.js': 'copia.js' }[url.pathname]; if (!f) { rs.writeHead(404); return rs.end(); }
     let t = readFileSync(new URL('../' + f, import.meta.url), 'utf8'); if (f === 'index.html' && !url.searchParams.has('real')) t = t.replace(/<script src="https:\/\/cdn[^>]*><\/script>/, () => '<script src="falso.js"></script>').replace(/<body[^>]*>/, m => m + '<div style="background:#a11;color:#fff;text-align:center;padding:8px;font-weight:700">SITE DE TESTE: nada do que for lançado aqui fica guardado</div>');
     rs.writeHead(200, { 'content-type': f.endsWith('js') ? 'text/javascript' : 'text/html; charset=utf-8', 'cache-control': 'no-store' }); rs.end(t);
   } catch (e) { json({ data: null, error: { message: e.message } }); }
