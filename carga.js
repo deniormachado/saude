@@ -50,7 +50,7 @@ async function lerFoto(f) {
   const b = await createImageBitmap(f), e = Math.min(1, 2400 / Math.max(b.width, b.height)), tela = document.createElement('canvas'); tela.width = b.width * e; tela.height = b.height * e;
   tela.getContext('2d').drawImage(b, 0, 0, tela.width, tela.height); b.close(); const t = await lerImagem(tela); tela.width = 0; return t;
 }
-const LEITURA = 7; // muda quando a leitura melhora: o que foi lido antes pode ser relido
+const LEITURA = 8; // muda quando a leitura melhora: o que foi lido antes pode ser relido
 async function lerDocumento(f, onde) {
   let texto = '', leu = '', img = false;
   try {
@@ -111,7 +111,7 @@ const nomeRuim = s => /^[^\p{L}\d]|(^|\s)[cs]\/\s*jejum|-{3,}|:\s*de\b/iu.test(s
 // a glicada e a glicemia estimada vêm em frase no laudo: viram linha de resultado
 const arrumarGlicada = t => t.replace(/(^|\n)[ \t]*(\d{1,2},\d)[ \t]*%\s*\n\s*(?=Esse valor de hemoglobina glicada)/gi, '$1Hemoglobina glicada $2 %\n').replace(/glicemia m[ée]dia estimada\s+de\s+(?=\d)/gi, '\nGlicemia média estimada ');
 // nomes longos do Weinmann: o curto junta o histórico com os outros laboratórios
-const CURTOS = { 'hemoglobina corpuscular media': 'HCM', 'volume corpuscular medio': 'VCM', 'volume eritrocitario (rdw)': 'RDW', 'total de plaquetas': 'Plaquetas', 'corpuscular media': 'CHCM', 'concentracao de hemoglobina corpuscular media': 'CHCM' }, nomeCurto = s => CURTOS[norm(s)] || s;
+const CURTOS = { 'transaminase oxalacetica (tgo)': 'TGO', 'transaminase piruvica (tgp)': 'TGP', 'tiroxina livre - t4 livre': 'T4 Livre', 'vitamina d - 25 hidroxi': 'Vitamina D', 'glicose jejum': 'Glicose', 'hemoglobina corpuscular media': 'HCM', 'volume corpuscular medio': 'VCM', 'volume eritrocitario (rdw)': 'RDW', 'total de plaquetas': 'Plaquetas', 'corpuscular media': 'CHCM', 'concentracao de hemoglobina corpuscular media': 'CHCM' }, nomeCurto = s => CURTOS[norm(s)] || s;
 // Laboratório Iberleo: o nome só aparece no desenho do topo, e o rodapé cita o laboratório de apoio; reconhece pelo CNES
 const ehIberleo = t => /\bCNES(?: Matriz)?: (?:2224577|2224488)\b/.test(t);
 const NOMES_IBERLEO = { hemacias: 'Eritrócitos', 'v.c.m': 'VCM', 'h.c.m': 'HCM', 'c.h.c.m': 'CHCM', 'r.d.w': 'RDW', 'psa - antigeno prostatico especifico': 'PSA Total', 'psa - antigeno prostatico especifico livre': 'PSA Livre', 'hemoglobina glicosilada': 'Hemoglobina glicada', 'glicose em jejum': 'Glicose', 'vitamina d - 25 hidroxivitamina': 'Vitamina D', 'paratormonio - pth intacto': 'PTH', 'creatinina urinaria': 'Creatinina urinária', 'albumina urinaria': 'Albumina urinária', relacao: 'Relação albumina/creatinina' };
@@ -149,7 +149,8 @@ function lerIberleo(texto, sexo) {
   return res.join('\n');
 }
 function acharResultados(texto, sexo) { // só linhas com nome, número e unidade conhecida; o resto fica para o usuário
-  if (ehIberleo(texto)) return lerIberleo(texto, sexo);
+  if (ehIberleo(texto) && / Data Coleta: \d/.test(texto)) return lerIberleo(texto, sexo);
+  if (ehIberleo(texto)) texto = texto.replace(/mm ?[3³]/g, 'mm³').replace(/\buIU\/mL/gi, 'µUI/mL').split('\n').filter(l => /^[^:]*\.{2,} ?: [<>]? ?\d/.test(l)).join('\n').replace(/^Hemácias/gm, 'Eritrócitos'); // modelo antigo: só "NOME .....: valor"; o resto vem com as letras separadas
   const N = '\\d+(?:[.,]\\d+)*', re = new RegExp(`^(\\S.{1,60}?)[\\s.:]*\\s([<>]=?)?\\s*(${N})\\s*(${UNID})(?![\\w\\/])(.*)$`, 'i'), vistos = new Set(), n = s => lerNum(s);
   return arrumarGlicada(texto).split('\n').map((l, i, todas) => {
     const m = re.exec(l.trim()); if (!m) return null; let nome = m[1].replace(/resultado/i, '').replace(/[\s.:;\-<>=]+$/, '').replace(/\s*;\s*/g, ', ').trim(), nn = norm(nome);
@@ -158,7 +159,7 @@ function acharResultados(texto, sexo) { // só linhas com nome, número e unidad
     if (!/\p{L}{2}/u.test(nome) || nomeRuim(m[1]) || NAO_EXAME.test(nn) || vistos.has(nn)) return null;
     if (/\d[.,\/]\d|\d\s*(a|e|-|–)$|[a-z]{4,}\s+\d+$/.test(nn)) return null; // sobrou número no nome: é faixa de referência, data ou outra coluna
     const valor = n(m[3]); if (valor == null || Number.isNaN(valor)) return null; vistos.add(nn);
-    const o = { nome, valor: m[2] ? null : valor, valor_texto: `${m[2]} ${m[3]}`, unidade: m[4], ref_min: null, ref_max: null }, r = m[5]; let x; // "< 0,01" fica como texto
+    const o = { nome, valor: m[2] ? null : valor, valor_texto: `${m[2]} ${m[3]}`, unidade: m[4], ref_min: null, ref_max: null }, r = m[4] === '%' && new RegExp(`^\\s*${N}\\s*\\/\\s*(?:mm|[µμu]L)`, 'i').test(m[5]) ? '' : m[5]; let x; // depois da porcentagem vem a contagem: a referência é dela // "< 0,01" fica como texto
     if ((x = new RegExp(`(${N})\\s*(?:a|-|–|até)\\s*(${N})`, 'i').exec(r))) { o.ref_min = n(x[1]); o.ref_max = n(x[2]); if (!(o.ref_min <= o.ref_max)) o.ref_min = o.ref_max = null; }
     else if ((x = new RegExp(`(?:até|inferior a|menor que|<=?|≤)\\s*(${N})`, 'i').exec(r))) o.ref_max = n(x[1]); else if ((x = new RegExp(`(?:acima de|superior a|maior que|>=?|≥)\\s*(${N})`, 'i').exec(r))) o.ref_min = n(x[1]);
     return linhaRes(o);
@@ -182,7 +183,7 @@ function laudoNoSite(d) { // mesma data e, nos resultados, pelo menos 8 de cada 
 const tituloSangue = (s, sim) => { const x = s.replace(/^Exame de sangue \((.*)\)$/, '$1'); return sim && !/sangue|hemograma/i.test(x) ? `Exame de sangue (${x})` : x; };
 function extrair(texto, nome, onde = nome) {
   const t = norm(texto), linhas = texto.split('\n'), titulo = nome.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim(), limpo = s => norm(s).replace(/[\/\\_.-]+/g, ' ').replace(/\bsem receita\b/g, ' '), res = acharResultados(texto, D.pessoas.find(p => p.id === (acharPessoa(t) || pessoaDosCpfs(acharCpfs(texto))))?.sexo), nExames = res ? res.split('\n').length : 0;
-  const outro = NAO_LAUDO.test(t) || NORMA.test(t), id = outro ? [] : (t && identificar(t)) || (nExames > 1 && ehSangue(t) ? ['Exame'] : null) || identificarNome(limpo(titulo)) || identificarNome(limpo(onde)) || [], sangue = id[0] === 'Exame' && (t ? ehSangue(t) && (deLaboratorio(t) || !IMAGEM.test(t)) : /sangue|hemograma/.test(limpo(onde)));
+  const outro = NAO_LAUDO.test(t) || NORMA.test(t), id = outro ? [] : nExames && ehIberleo(texto) ? ['Exame'] : (t && identificar(t)) || (nExames > 1 && ehSangue(t) ? ['Exame'] : null) || identificarNome(limpo(titulo)) || identificarNome(limpo(onde)) || [], sangue = id[0] === 'Exame' && (t ? ehSangue(t) && (deLaboratorio(t) || !IMAGEM.test(t)) : /sangue|hemograma/.test(limpo(onde)));
   let [data, dataDe] = acharDataDe(t, id[0] === 'Exame' ? ROT_EXAME : [/emiss|emitid|data/]); if (!data && (data = dataDoNome(titulo))) dataDe = 'nome';
   const reg = /\b(CRM|CRO|CRP|CREFITO|CRN)\b[\s\-\/:]*([A-Z]{2}\b)?[\s\-\/:nNº°.]*(\d[\d.]{2,8})(?:[\s\-\/]*([A-Z]{2})\b)?/.exec(texto);
   const prof = /\bDr(?:a|\(a\))?\.?\s+(\p{Lu}[\p{L}'.]+(?: +(?:d[aeo]s?|(?!CR[MOPN]\b|CREFITO|CPF)\p{Lu}[\p{L}'.]+)){1,5})/u.exec(texto);
