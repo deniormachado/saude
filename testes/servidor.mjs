@@ -24,14 +24,15 @@ eq(c,v){(o.f??=[]).push(['eq',c,v]);return this},gte(c,v){(o.f??=[]).push(['gte'
 then(a,b){return chama('/api',JSON.stringify(o)).then(a,b)}});
 const canal={on(){return this},subscribe(){return this}};
 return{from:t=>q({t}),channel:()=>canal,auth:{onAuthStateChange(f){f('X',u?{user:{id:${JSON.stringify(U)}[u],email:u+'@teste.com'}}:null)},signInWithOtp:async()=>({error:null}),signOut:async()=>{history.replaceState(0,'','/')}},
-storage:{from:()=>({upload:(p,f)=>chama('/sobe/'+p,f),remove:l=>chama('/tira',JSON.stringify(l)),download:async p=>{const r=await fetch('/arq/'+p);return r.ok?{data:await r.blob(),error:null}:{data:null,error:{message:'Object not found'}}},createSignedUrl:async p=>({data:{signedUrl:'/arq/'+p}})})}}}};`;
+rpc:n=>({then:(a,b)=>chama('/rpc/'+n).then(a,b)}),storage:{from:()=>({upload:(p,f)=>chama('/sobe/'+p,f),remove:l=>chama('/tira',JSON.stringify(l)),download:async p=>{const r=await fetch('/arq/'+p);return r.ok?{data:await r.blob(),error:null}:{data:null,error:{message:'Object not found'}}},createSignedUrl:async p=>({data:{signedUrl:'/arq/'+p}})})}}}};`;
 http.createServer(async (rq, rs) => {
   const url = new URL(rq.url, 'http://x'), u = U[url.searchParams.get('u')], b = []; for await (const c of rq) b.push(c); const corpo = Buffer.concat(b);
   const json = o => { rs.setHeader('content-type', 'application/json'); rs.end(JSON.stringify(o)); };
   try {
     if (rq.method === 'POST') {
       if (url.pathname === '/api') return json({ data: await api(u, JSON.parse(corpo)), error: null });
-      if (url.pathname.startsWith('/sobe/')) { const p = url.pathname.slice(6); await como(db, u, `insert into storage.objects(bucket_id,name) values('documentos',$1)`, [p]); arquivos.set(p, [rq.headers['content-type'], corpo]); return json({ data: {}, error: null }); }
+      if (url.pathname.startsWith('/rpc/')) return json({ data: (await como(db, u, `select public.${nome(url.pathname.slice(5))}() v`))[0].v, error: null });
+      if (url.pathname.startsWith('/sobe/')) { const p = url.pathname.slice(6); await como(db, u, `insert into storage.objects(bucket_id,name,metadata) values('documentos',$1,json_build_object('size',$2::int))`, [p, corpo.length]); arquivos.set(p, [rq.headers['content-type'], corpo]); return json({ data: {}, error: null }); }
       for (const p of JSON.parse(corpo)) { await como(db, u, 'delete from storage.objects where name=$1', [p]); arquivos.delete(p); } return json({ data: [], error: null });
     }
     if (url.pathname.startsWith('/arq/')) { const a = arquivos.get(url.pathname.slice(5)); rs.writeHead(a ? 200 : 404, { 'content-type': a?.[0] || 'text/plain' }); return rs.end(a?.[1] || 'não achei'); }

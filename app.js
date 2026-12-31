@@ -67,12 +67,15 @@ const tagVis = r => crianca(r) && r.visibilidade === 'casal' ? '<span class="tag
 async function todas(t, c, asc = false) { // o banco entrega no máximo 1000 linhas por vez: busca até acabar
   const l = []; for (;;) { const r = await ok(sb.from(t).select('*').order(c, { ascending: asc }).order('id', { ascending: asc }).range(l.length, l.length + 999)); l.push(...r); if (r.length < 1000) return l; }
 }
+const ESPACO = 1073741824; let espaco = null; // plano gratuito do Supabase: 1 GB para os arquivos de todos os usuários
+const mbytes = n => `${Math.round(n / 1048576).toLocaleString('pt-BR')} MB`, usoEspaco = () => `${mbytes(espaco)} de 1 GB (${Math.floor(espaco / ESPACO * 100)}%), somando todos os usuários`;
+const avisoEspaco = () => espaco == null || espaco < ESPACO * .7 ? '' : `<div class="aviso${espaco < ESPACO * .9 ? ' info' : ''}">${espaco < ESPACO * .9 ? 'O espaço dos arquivos está acabando' : '<b>O espaço dos arquivos está quase cheio</b>'}: ${usoEspaco()}. Exclua do site o que não precisa consultar no celular, ou veja um plano maior.</div>`;
 async function carregar() {
-  const q = todas, corte = new Date(); corte.setDate(corte.getDate() - 2); // só as doses de hoje aparecem na tela
+  const esp = Promise.resolve(sb.rpc('espaco_usado')).catch(() => null), q = todas, corte = new Date(); corte.setDate(corte.getDate() - 2); // só as doses de hoje aparecem na tela
   const r = await Promise.all([q('pessoas', 'id', true), q('agenda', 'inicio'), q('medicamentos', 'nome', true),
     ok(sb.from('doses').select('*').gte('data', isoLocal(corte)).order('id', { ascending: false }).limit(1000)),
     q('medicoes', 'medido_em'), q('receitas_conferidas', 'id'), q('despesas_conferidas', 'id'), q('limites_salus', 'desde'),
-    q('exames', 'data'), q('exame_resultados', 'id'), q('perfis', 'nome', true), q('casais', 'id'), q('cpfs', 'id')]);
+    q('exames', 'data'), q('exame_resultados', 'id'), q('perfis', 'nome', true), q('casais', 'id'), q('cpfs', 'id')]); espaco = (await esp)?.data ?? null; // sem a resposta, só não mostra o aviso
   Object.keys(D).forEach((k, i) => D[k] = r[i]);
   D.pessoas.sort((a, b) => meu(b) - meu(a)); D.agenda.reverse(); D.despesas.sort((a, b) => (b.data_despesa || '9').localeCompare(a.data_despesa || '9'));
 }
@@ -251,7 +254,7 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar, lerJa) { // lerJa: l�
         await ok(sb.storage.from('documentos').upload(p, f, { contentType: f.type })); enviados.push(p); o[c] = p; }
       salvo = await ok(reg ? sb.from(ent).update(o).eq('id', reg.id).select().single() : sb.from(ent).insert(o).select().single());
     } catch (e) { if (enviados.length) await sb.storage.from('documentos').remove(enviados); throw e; }
-    if (velhos.length) await sb.storage.from('documentos').remove(velhos);
+    if (velhos.length) await tirarArquivos(velhos.filter(p => soDele(ent, reg).includes(p)));
     if (cpf !== null && cpf !== (reg ? cpfDe(reg.id) : '')) { const tem = D.cpfs.find(c => c.pessoa_id === salvo.id), t = sb.from('cpfs'); await ok(!cpf ? t.delete().eq('id', tem.id) : tem ? t.update({ cpf }).eq('id', tem.id) : t.insert({ pessoa_id: salvo.id, cpf })); localStorage.removeItem('saude-cpf-lidas'); }
     if (res) { // grava os novos antes de tirar os antigos, para não perder nada se a conexão cair
       const antigos = reg ? D.resultados.filter(r => r.exame_id === reg.id).map(r => r.id) : [];
@@ -279,6 +282,7 @@ async function naoEhDespesa(d) {
 // ---------- excluir: na lista ou no formulário ----------
 const arquivosDe = (ent, r) => ENT[ent].campos.filter(k => k.t === 'file' && r[k.c]).map(k => r[k.c]);
 const soDele = (ent, r) => { const usados = new Set(['despesas', 'receitas', 'exames'].flatMap(e => D[e].filter(x => e !== ent || x.id !== r.id).flatMap(x => arquivosDe(e, x)))); return arquivosDe(ent, r).filter(p => !usados.has(p)); }; // o mesmo arquivo pode estar em outro registro: esse fica
+const tirarArquivos = async l => { if (l.length) await sb.storage.from('documentos').remove([...l, ...l.map(miniDe)]); }; // a miniatura vai junto
 function textoExcluir(ent, r) { // diz o que vai embora antes de perguntar
   const l = [], ns = ent === 'receitas' ? notasDe(r) : [], rs = ent === 'exames' ? D.resultados.filter(x => x.exame_id === r.id).length : 0;
   if (ent === 'despesas') l.push(`${codNota(r)}, ${r.descricao}${r.data_despesa ? ', de ' + fmtData(r.data_despesa) : ''}${r.valor ? ', ' + fmtR$(r.valor) : ''}.`);
@@ -293,7 +297,7 @@ async function excluir(ent, r, antes) {
   const nome = ent === 'receitas' && !naoAnexo(r) ? 'anexo' : ENT[ent].nome; if (!await confirmar(`Excluir ${nome}?`, textoExcluir(ent, r))) return;
   await tentar(async () => { const ns = ent === 'receitas' ? notasDe(r).map(d => d.id) : [], arqs = soDele(ent, r), liga = v => ok(sb.from('despesas').update({ receita_id: v }).in('id', ns));
     if (ns.length) await liga(null); try { await ok(sb.from(ent).delete().eq('id', r.id)); } catch (e) { if (ns.length) await liga(r.id); throw e; }
-    if (arqs.length) await sb.storage.from('documentos').remove(arqs); await antes?.(); await atualizar(); toast('Excluído.'); });
+    await tirarArquivos(arqs); await antes?.(); await atualizar(); toast('Excluído.'); });
 }
 const btExcluir = (ent, r) => `<button class="btn small danger" data-excluir="${ent}:${r.id}">Excluir</button>`;
 function confirmar(titulo, texto, rotulo = 'Excluir') {
@@ -359,18 +363,23 @@ const itemDoc = (r, d) => `<div class="item" data-texto="${esc(textoDoc(r))}">${
 // ---------- miniaturas: só baixa o que apareceu na tela, dois por vez, e guarda na memória até fechar a página ----------
 const MINI = new Map(), filaMini = []; let olhoMini = null, fazendoMini = 0;
 const mini = (p, codigo, abre = `data-ver="${esc(p)}"`, pdf = /\.pdf$/i.test(p)) => !p ? '<span class="mini">Sem arquivo</span>' : `<button class="mini" ${abre} ${MINI.has(p) ? '' : `data-mini="${esc(p)}" `}aria-label="Abrir o documento ${esc(codigo)}">${MINI.has(p) ? `<img src="${MINI.get(p)}" alt="">` : pdf ? 'PDF' : '…'}</button>`;
+const miniDe = p => p.replace(/([^/]+)\.\w+$/, 'mini/$1.jpg'); // a miniatura pronta fica na subpasta "mini" de cada usuário
+async function pegarMini(p) { // a pronta ou, na primeira vez, uma nova, que fica guardada para as próximas
+  const st = sb.storage.from('documentos'), guarda = !p.startsWith('carga:'); if (guarda) { const { data } = await st.download(miniDe(p)); if (data) return URL.createObjectURL(data); }
+  const f = await fazerMini(p); if (guarda) st.upload(miniDe(p), f, { contentType: 'image/jpeg' }).catch(e => console.warn(e)); return URL.createObjectURL(f);
+}
 async function fazerMini(p) { // foto reduzida ou primeira página do PDF
   const local = p.startsWith('carga:') && CG.docs.find(d => 'carga:' + d.h === p), b = local ? local.f : await ok(sb.storage.from('documentos').download(p)), tela = document.createElement('canvas'), L = 240; let tarefa; // na carga, o arquivo é o do próprio aparelho
   try {
     if (/\.pdf$/i.test(local ? b.name : p)) { const lib = await abrirLeitor(); tarefa = lib.getDocument({ data: await b.arrayBuffer(), isEvalSupported: false }); const pg = await (await tarefa.promise).getPage(1), v = pg.getViewport({ scale: L / pg.getViewport({ scale: 1 }).width }); tela.width = L; tela.height = Math.min(v.height, L * 2); await pg.render({ canvasContext: tela.getContext('2d'), viewport: v, intent: 'print' }).promise; }
     else { const im = await createImageBitmap(b); tela.width = L; tela.height = Math.max(1, Math.round(im.height * L / im.width)); tela.getContext('2d').drawImage(im, 0, 0, tela.width, tela.height); im.close(); }
-    return URL.createObjectURL(await new Promise((r, x) => tela.toBlob(f => f ? r(f) : x(new Error('sem imagem')), 'image/jpeg', .75)));
+    return await new Promise((r, x) => tela.toBlob(f => f ? r(f) : x(new Error('sem imagem')), 'image/jpeg', .75));
   } finally { tela.width = 0; tarefa?.destroy(); }
 }
 async function andarMinis() {
   if (fazendoMini >= 2) return; fazendoMini++;
   try { for (let b; b = filaMini.shift();) { if (!b.isConnected) continue; const p = b.dataset.mini;
-    try { if (!MINI.has(p)) MINI.set(p, await prazo(fazerMini(p), 60, 'demorou demais')); const im = new Image(); im.alt = ''; im.src = MINI.get(p); b.replaceChildren(im); } catch (e) { console.warn(e); b.textContent = 'Abrir'; } } } finally { fazendoMini--; }
+    try { if (!MINI.has(p)) MINI.set(p, await prazo(pegarMini(p), 60, 'demorou demais')); const im = new Image(); im.alt = ''; im.src = MINI.get(p); b.replaceChildren(im); } catch (e) { console.warn(e); b.textContent = 'Abrir'; } } } finally { fazendoMini--; }
 }
 function porMinis(raiz) {
   olhoMini ??= new IntersectionObserver(l => { l.forEach(x => { if (!x.target.isConnected) return olhoMini.unobserve(x.target); if (x.isIntersecting) { olhoMini.unobserve(x.target); filaMini.push(x.target); } }); andarMinis(); andarMinis(); }, { rootMargin: '150px' });
@@ -587,7 +596,7 @@ function telaBusca() {
 const TELAS = {
   inicio() {
     const prox = D.agenda.filter(a => a.situacao === 'Agendado' && new Date(a.inicio) >= new Date(hoje() + 'T00:00') && doQuem(a)), dh = dosesHoje().filter(x => doQuem(x.m)), sd = semDespesa().filter(doQuem), ac = acabando().filter(doQuem), m = hoje().slice(5, 7);
-    return gradeAtalhos() + (faltaLancar() ? `<div class="aviso">A carga inicial tem ${plural(faltaLancar(), 'documento', 'documentos')} para terminar. <button class="btn small" data-carga>Continuar</button></div>` : D.despesas.some(meu) || D.receitas.some(meu) || D.exames.some(meu) ? '' : '<div class="aviso info">Já tem receitas, notas e exames guardados no computador? <button class="btn small" data-carga>Fazer a carga inicial</button></div>') + convites().map(c => `<div class="aviso info">${esc(c.convidante_nome)} convidou você para vincular as contas. <button class="btn small" data-casal>Ver convite</button></div>`).join('') + avisoPrazo() + avisoCopia()
+    return gradeAtalhos() + (faltaLancar() ? `<div class="aviso">A carga inicial tem ${plural(faltaLancar(), 'documento', 'documentos')} para terminar. <button class="btn small" data-carga>Continuar</button></div>` : D.despesas.some(meu) || D.receitas.some(meu) || D.exames.some(meu) ? '' : '<div class="aviso info">Já tem receitas, notas e exames guardados no computador? <button class="btn small" data-carga>Fazer a carga inicial</button></div>') + convites().map(c => `<div class="aviso info">${esc(c.convidante_nome)} convidou você para vincular as contas. <button class="btn small" data-casal>Ver convite</button></div>`).join('') + avisoPrazo() + avisoCopia() + avisoEspaco()
       + (m === '03' || m === '04' ? '<div class="aviso info">A prestação de contas anual do auxílio-saúde vai de 1º de março a 30 de abril, no Salus.</div>' : '')
       + (criancas().length ? chipsQuem() : '') + `<div class="duas"><div class="painel"><h3>Próximos compromissos</h3>${prox.slice(0, 4).map(itemAgenda).join('') || vazio('Nada marcado.')}<button class="btn small" data-novo="agenda">+ Compromisso</button></div>
       <div class="painel"><h3>Remédios de hoje</h3>${dh.map(itemDose).join('') || vazio('Nenhuma dose para hoje.')}</div></div>`

@@ -148,6 +148,11 @@ await erro('par não inclui resultado', q(BETO, `insert into exame_resultados(ex
 await erro('resultado precisa de valor', q(ANA, `insert into exame_resultados(exame_id,nome) values($1,'X')`, [e1]), /check/);
 await q(ANA, 'delete from exames where id=$1', [e1]); t('excluir exame leva os resultados', (await q(ANA, 'select * from exame_resultados')).length === 1);
 
+// --- espaço dos arquivos
+await db.exec(`insert into storage.objects(bucket_id,name,metadata) values ('documentos','${ANA}/a.pdf','{"size":1000}'),('documentos','${BETO}/b.pdf','{"size":234}'),('outro','x','{"size":9}')`);
+t('espaço soma os dois usuários', Number((await um(BETO, 'select public.espaco_usado() v')).v) === 1234); t('sem acesso não vê o espaço', (await um(INTRUSO, 'select public.espaco_usado() v')).v === null);
+await erro('sem entrar não vê o espaço', q(null, 'select public.espaco_usado()'), /permission denied/); await db.exec("delete from storage.objects where name in ('" + ANA + "/a.pdf','" + BETO + "/b.pdf','x')");
+
 // --- a mesma nota nos dois usuários
 { const h = '0123456789abcdef0123456789abcdef01234567', nova = async (u, num, dt, sit, arq) => (await um(u, `insert into despesas(descricao,categoria,valor,data_despesa,comprovante_numero,situacao,comprovante_arquivo) values('Particular','Vacina',20,$2,$1,$3,$4) returning id`, [num, dt, sit, arq])).id;
   const ve = async (u, id) => (await um(u, 'select no_conjuge from despesas_conferidas where id=$1', [id])).no_conjuge;

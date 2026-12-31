@@ -14,11 +14,11 @@ export async function criar(dataFixa) {
     create function auth.uid() returns uuid language sql stable as $$ select (auth.jwt()->>'sub')::uuid $$;
     grant usage on schema auth, public, storage to anon, authenticated;
     create table storage.buckets(id text primary key, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]);
-    create table storage.objects(id serial, bucket_id text, name text); alter table storage.objects enable row level security;
+    create table storage.objects(id serial, bucket_id text, name text, metadata jsonb); alter table storage.objects enable row level security;
     grant all on storage.objects to authenticated; grant usage on all sequences in schema storage to authenticated;
     create function storage.foldername(n text) returns text[] language sql immutable as $$ select (string_to_array(n,'/'))[1:array_length(string_to_array(n,'/'),1)-1] $$;
     create publication supabase_realtime;`);
-  for (const f of ['001_base.sql', '002_ressarcimento.sql', '003_exames.sql', '004_atalhos.sql', '005_auditoria.sql', '006_copia.sql', '007_crianca.sql', '008_anexos.sql', '009_tipo_anexo.sql', '010_aviso_titular.sql', '011_cpf.sql', '012_par.sql', '013_receita_opcional.sql', '014_mesma_nota.sql']) await db.exec(readFileSync(new URL('../banco/' + f, import.meta.url), 'utf8'));
+  for (const f of ['001_base.sql', '002_ressarcimento.sql', '003_exames.sql', '004_atalhos.sql', '005_auditoria.sql', '006_copia.sql', '007_crianca.sql', '008_anexos.sql', '009_tipo_anexo.sql', '010_aviso_titular.sql', '011_cpf.sql', '012_par.sql', '013_receita_opcional.sql', '014_mesma_nota.sql', '015_espaco.sql']) await db.exec(readFileSync(new URL('../banco/' + f, import.meta.url), 'utf8'));
   // data fixa, para o resultado dos testes não mudar com o calendário
   if (dataFixa) await db.exec(`create or replace function privado.hoje() returns date language sql stable set search_path = '' as $$ select date '${dataFixa}' $$`);
   for (const [id, e] of Object.entries(EMAIL)) await db.query('insert into auth.users values ($1,$2)', [id, e]);
