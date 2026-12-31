@@ -50,7 +50,7 @@ async function lerFoto(f) {
   const b = await createImageBitmap(f), e = Math.min(1, 2400 / Math.max(b.width, b.height)), tela = document.createElement('canvas'); tela.width = b.width * e; tela.height = b.height * e;
   tela.getContext('2d').drawImage(b, 0, 0, tela.width, tela.height); b.close(); const t = await lerImagem(tela); tela.width = 0; return t;
 }
-const LEITURA = 8; // muda quando a leitura melhora: o que foi lido antes pode ser relido
+const LEITURA = 9; // muda quando a leitura melhora: o que foi lido antes pode ser relido
 async function lerDocumento(f, onde) {
   let texto = '', leu = '', img = false;
   try {
@@ -150,7 +150,7 @@ function lerIberleo(texto, sexo) {
 }
 function acharResultados(texto, sexo) { // só linhas com nome, número e unidade conhecida; o resto fica para o usuário
   if (ehIberleo(texto) && / Data Coleta: \d/.test(texto)) return lerIberleo(texto, sexo);
-  if (ehIberleo(texto)) texto = texto.replace(/mm ?[3³]/g, 'mm³').replace(/\buIU\/mL/gi, 'µUI/mL').split('\n').filter(l => /^[^:]*\.{2,} ?: [<>]? ?\d/.test(l)).join('\n').replace(/^Hemácias/gm, 'Eritrócitos'); // modelo antigo: só "NOME .....: valor"; o resto vem com as letras separadas
+  if (ehIberleo(texto)) texto = texto.replace(/mm ?[3³]/g, 'mm³').replace(/(\d) m g\//g, '$1 mg/').replace(/\buIU\/mL/gi, 'µUI/mL').split('\n').filter(l => /^[^:]*\.{2,}[. ]*: [<>]? ?\d/.test(l)).join('\n').replace(/^Hemácias/gm, 'Eritrócitos'); // modelo antigo: só "NOME .....: valor"; o resto vem com as letras separadas
   const N = '\\d+(?:[.,]\\d+)*', re = new RegExp(`^(\\S.{1,60}?)[\\s.:]*\\s([<>]=?)?\\s*(${N})\\s*(${UNID})(?![\\w\\/])(.*)$`, 'i'), vistos = new Set(), n = s => lerNum(s);
   return arrumarGlicada(texto).split('\n').map((l, i, todas) => {
     const m = re.exec(l.trim()); if (!m) return null; let nome = m[1].replace(/resultado/i, '').replace(/[\s.:;\-<>=]+$/, '').replace(/\s*;\s*/g, ', ').trim(), nn = norm(nome);
