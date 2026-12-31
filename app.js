@@ -213,10 +213,7 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar, lerJa) { // lerJa: l�
       if (b.dataset.passa.startsWith('nota')) { sel.value = r.pessoa_id; sujo = true; cx.innerHTML = '<small>Agora clique em Salvar.</small>'; return; }
       b.disabled = true; await tentar(async () => { await passarPessoa('rec', reg); const s = $('[name=receita_id]', form); s.innerHTML = opReceitas(s.value); cx.remove(); $$('.pend li', dlg).find(l => /pessoas diferentes/.test(l.textContent))?.remove(); }); b.disabled = false; return; }
     if ('novarec' in b.dataset) return abrirForm('receitas', null, { pessoa_id: Number(ler().pessoa_id) || minhas[0]?.id, itens: ler().descricao }, r => { $('[name=receita_id]', form).innerHTML = opReceitas(r.id); sujo = true; });
-    if ('del' in b.dataset) { if (await confirmar(`Excluir ${rotulo}?`, 'Não dá para desfazer.')) await tentar(async () => {
-      await ok(sb.from(ent).delete().eq('id', reg.id));
-      const arqs = E.campos.filter(k => k.t === 'file' && reg[k.c]).map(k => reg[k.c]); if (arqs.length) await sb.storage.from('documentos').remove(arqs);
-      await fechar(true); await atualizar(); toast('Excluído.'); }); return; }
+    if ('del' in b.dataset) return excluir(ent, reg, () => fechar(true));
     if ('ok' in b.dataset) { b.disabled = true; await tentar(salvar); b.disabled = false; }
   };
   form.onsubmit = e => { e.preventDefault(); $('[data-ok]', dlg)?.click(); };
@@ -279,6 +276,26 @@ async function naoEhDespesa(d) {
     try { await ok(sb.from('despesas').delete().eq('id', d.id)); } catch (e) { await sb.from('receitas').delete().in('id', novos.map(r => r.id)); throw e; } // não deixa o item nos dois lugares
     await atualizar(); toast('Passou para Anexos.'); });
 }
+// ---------- excluir: na lista ou no formulário ----------
+const arquivosDe = (ent, r) => ENT[ent].campos.filter(k => k.t === 'file' && r[k.c]).map(k => r[k.c]);
+const soDele = (ent, r) => { const usados = new Set(['despesas', 'receitas', 'exames'].flatMap(e => D[e].filter(x => e !== ent || x.id !== r.id).flatMap(x => arquivosDe(e, x)))); return arquivosDe(ent, r).filter(p => !usados.has(p)); }; // o mesmo arquivo pode estar em outro registro: esse fica
+function textoExcluir(ent, r) { // diz o que vai embora antes de perguntar
+  const l = [], ns = ent === 'receitas' ? notasDe(r) : [], rs = ent === 'exames' ? D.resultados.filter(x => x.exame_id === r.id).length : 0;
+  if (ent === 'despesas') l.push(`${codNota(r)}, ${r.descricao}${r.data_despesa ? ', de ' + fmtData(r.data_despesa) : ''}${r.valor ? ', ' + fmtR$(r.valor) : ''}.`);
+  if (ent === 'receitas') l.push(`${codRec(r)}, ${(naoAnexo(r) ? tituloRec(r) : r.itens) || r.tipo}${r.data_emissao ? ', de ' + fmtData(r.data_emissao) : ''}.`);
+  if (ent === 'exames') l.push(`${codExame(r)}, ${r.titulo}${r.data ? ', de ' + fmtData(r.data) : ''}.`);
+  if (ent === 'despesas' && !['A enviar', 'Não pedir'].includes(r.situacao)) l.push(`Atenção: está como "${r.situacao}" no Salus. O pedido continua lá, mas some do site.`);
+  if (ns.length) l.push(`${ns.map(codNota).join(', ')} ${ns.length > 1 ? 'ficam' : 'fica'} sem esta receita.`); if (rs) l.push(`${plural(rs, 'resultado vai', 'resultados vão')} junto.`);
+  if (soDele(ent, r).length) l.push('O documento guardado no site também é apagado; o arquivo do seu computador não muda.');
+  return [...l, 'Não dá para desfazer.'].join(' ');
+}
+async function excluir(ent, r, antes) {
+  const nome = ent === 'receitas' && !naoAnexo(r) ? 'anexo' : ENT[ent].nome; if (!await confirmar(`Excluir ${nome}?`, textoExcluir(ent, r))) return;
+  await tentar(async () => { const ns = ent === 'receitas' ? notasDe(r).map(d => d.id) : [], arqs = soDele(ent, r), liga = v => ok(sb.from('despesas').update({ receita_id: v }).in('id', ns));
+    if (ns.length) await liga(null); try { await ok(sb.from(ent).delete().eq('id', r.id)); } catch (e) { if (ns.length) await liga(r.id); throw e; }
+    if (arqs.length) await sb.storage.from('documentos').remove(arqs); await antes?.(); await atualizar(); toast('Excluído.'); });
+}
+const btExcluir = (ent, r) => `<button class="btn small danger" data-excluir="${ent}:${r.id}">Excluir</button>`;
 function confirmar(titulo, texto, rotulo = 'Excluir') {
   return new Promise(res => { const d = document.createElement('dialog'); d.style.width = 'min(420px,calc(100vw - 24px))';
     d.innerHTML = `<div class="dhead"><h2>${esc(titulo)}</h2></div><div class="dbody">${esc(texto)}</div><div class="dfoot"><div class="sp"></div><button class="btn" value="0">Cancelar</button><button class="btn primary" value="1">${esc(rotulo)}</button></div>`;
@@ -338,14 +355,30 @@ async function ligarRec(d, r) {
 }
 const achaDoc = l => l.length > 3 ? '<div class="linha"><input type="search" data-acha placeholder="Procurar: vacina, médico, R101…" aria-label="Procurar na lista" style="flex:1;min-width:0"></div>' : '';
 const textoDoc = r => norm([codRec(r), r.tipo, fmtData(r.data_emissao), quem(r), r.itens, r.profissional, r.registro, r.observacoes].filter(Boolean).join(' '));
-const itemDoc = (r, d) => `<div class="item" data-texto="${esc(textoDoc(r))}">${r.arquivo ? `<button class="mini" data-ver="${esc(r.arquivo)}" data-mini="${esc(r.arquivo)}" aria-label="Abrir o documento ${codRec(r)}">${/\.pdf$/i.test(r.arquivo) ? 'PDF' : '…'}</button>` : '<span class="mini">Sem arquivo</span>'}<div class="c"><b>${codRec(r)} · ${esc(r.tipo)}</b> ${r.pessoa_id && d.pessoa_id && r.pessoa_id !== d.pessoa_id ? '<span class="tag warn">Outra pessoa</span>' : ''}<small>${r.data_emissao ? fmtData(r.data_emissao) : 'sem data'} · ${esc(quem(r) || 'sem pessoa')}</small><small>${esc((r.itens || r.profissional || 'sem descrição').slice(0, 90))}</small></div><div class="a"><button class="btn small primary" data-usa="${r.id}">É esta</button></div></div>`;
+const itemDoc = (r, d) => `<div class="item" data-texto="${esc(textoDoc(r))}">${mini(r.arquivo, codRec(r))}<div class="c"><b>${codRec(r)} · ${esc(r.tipo)}</b> ${r.pessoa_id && d.pessoa_id && r.pessoa_id !== d.pessoa_id ? '<span class="tag warn">Outra pessoa</span>' : ''}<small>${r.data_emissao ? fmtData(r.data_emissao) : 'sem data'} · ${esc(quem(r) || 'sem pessoa')}</small><small>${esc((r.itens || r.profissional || 'sem descrição').slice(0, 90))}</small></div><div class="a"><button class="btn small primary" data-usa="${r.id}">É esta</button></div></div>`;
+// ---------- miniaturas: só baixa o que apareceu na tela, dois por vez, e guarda na memória até fechar a página ----------
+const MINI = new Map(), filaMini = []; let olhoMini = null, fazendoMini = 0;
+const mini = (p, codigo) => !p ? '<span class="mini">Sem arquivo</span>' : `<button class="mini" data-ver="${esc(p)}" ${MINI.has(p) ? '' : `data-mini="${esc(p)}" `}aria-label="Abrir o documento ${esc(codigo)}">${MINI.has(p) ? `<img src="${MINI.get(p)}" alt="">` : /\.pdf$/i.test(p) ? 'PDF' : '…'}</button>`;
+async function fazerMini(p) { // foto reduzida ou primeira página do PDF
+  const b = await ok(sb.storage.from('documentos').download(p)), tela = document.createElement('canvas'), L = 240; let tarefa;
+  try {
+    if (/\.pdf$/i.test(p)) { const lib = await abrirLeitor(); tarefa = lib.getDocument({ data: await b.arrayBuffer(), isEvalSupported: false }); const pg = await (await tarefa.promise).getPage(1), v = pg.getViewport({ scale: L / pg.getViewport({ scale: 1 }).width }); tela.width = L; tela.height = Math.min(v.height, L * 2); await pg.render({ canvasContext: tela.getContext('2d'), viewport: v, intent: 'print' }).promise; }
+    else { const im = await createImageBitmap(b); tela.width = L; tela.height = Math.max(1, Math.round(im.height * L / im.width)); tela.getContext('2d').drawImage(im, 0, 0, tela.width, tela.height); im.close(); }
+    return URL.createObjectURL(await new Promise((r, x) => tela.toBlob(f => f ? r(f) : x(new Error('sem imagem')), 'image/jpeg', .75)));
+  } finally { tela.width = 0; tarefa?.destroy(); }
+}
+async function andarMinis() {
+  if (fazendoMini >= 2) return; fazendoMini++;
+  try { for (let b; b = filaMini.shift();) { if (!b.isConnected) continue; const p = b.dataset.mini;
+    try { if (!MINI.has(p)) MINI.set(p, await prazo(fazerMini(p), 60, 'demorou demais')); const im = new Image(); im.alt = ''; im.src = MINI.get(p); b.replaceChildren(im); } catch (e) { console.warn(e); b.textContent = 'Abrir'; } } } finally { fazendoMini--; }
+}
+function porMinis(raiz) {
+  olhoMini ??= new IntersectionObserver(l => { l.forEach(x => { if (!x.target.isConnected) return olhoMini.unobserve(x.target); if (x.isIntersecting) { olhoMini.unobserve(x.target); filaMini.push(x.target); } }); andarMinis(); andarMinis(); }, { rootMargin: '150px' });
+  $$('[data-mini]', raiz).forEach(b => olhoMini.observe(b));
+}
 function verMiniaturas(dlg) { // devolve a função que procura as imagens de novo quando a lista muda
-  const urls = []; dlg.addEventListener('input', e => { if (!e.target.matches('[data-acha]')) return; const ps = palavras(e.target.value); $$('[data-texto]', dlg).forEach(x => x.classList.toggle('hidden', !ps.every(p => x.dataset.texto.includes(p)))); });
-  const olho = new IntersectionObserver(l => l.forEach(async x => { if (!x.isIntersecting) return; const b = x.target; olho.unobserve(b); // só baixa a imagem que apareceu na tela
-    const { data } = await sb.storage.from('documentos').download(b.dataset.mini).catch(() => ({})); if (!data || !dlg.isConnected) return b.textContent = 'Abrir';
-    const im = new Image(), u = URL.createObjectURL(data); urls.push(u); im.alt = ''; im.onload = () => b.replaceChildren(im); im.onerror = () => b.textContent = 'Abrir'; im.src = u; }), { root: null, rootMargin: '150px' });
-  const miniaturas = () => $$('[data-mini]', dlg).forEach(b => /\.pdf$/i.test(b.dataset.mini) || olho.observe(b));
-  dlg.addEventListener('close', () => { olho.disconnect(); urls.forEach(u => URL.revokeObjectURL(u)); }); miniaturas(); return miniaturas;
+  dlg.addEventListener('input', e => { if (!e.target.matches('[data-acha]')) return; const ps = palavras(e.target.value); $$('[data-texto]', dlg).forEach(x => x.classList.toggle('hidden', !ps.every(p => x.dataset.texto.includes(p)))); });
+  const miniaturas = () => porMinis(dlg); miniaturas(); return miniaturas;
 }
 const cabDoc = d => `<p style="margin:0 0 8px"><b>${esc(d.descricao)}</b><small style="display:block;color:var(--muted)">${esc(d.categoria)} · ${fmtData(d.data_despesa) || 'sem data'}${quem(d) ? ' · ' + esc(quem(d)) : ''}</small></p>`;
 function escolherRec(d) {
@@ -469,7 +502,7 @@ function desenhar() {
   $('#abas').innerHTML = ABAS.map(([k, r]) => `<button data-aba="${k}" class="${k === aba && !V.busca ? 'on' : ''}"${k === aba && !V.busca ? ' aria-current="page"' : ''}>${r}${k === 'ressarcimento' && n ? `<span class="selo" title="Com pendência">${n}</span>` : ''}</button>`).join('');
   $('#btnCasal').textContent = casal() ? `Casal: ${nomePar()}` : conv ? 'Casal (convite)' : 'Casal';
   if (V.busca) { $('#tela').innerHTML = telaBusca(); return; }
-  $('#tela').innerHTML = TELAS[aba](); depois[aba]?.();
+  $('#tela').innerHTML = TELAS[aba](); depois[aba]?.(); porMinis($('#tela'));
 }
 const itemAgenda = a => `<div class="item"><div class="c"><button class="abre" data-abrir="agenda:${a.id}">${esc(a.titulo)}</button> ${tagVis(a)} ${a.situacao === 'Cancelado' ? '<span class="tag">Cancelado</span>' : a.situacao === 'Realizado' ? '<span class="tag ok">Realizado</span>' : ''}
   <small>${esc(a.tipo)} · ${fmtDH(a.inicio)}${quem(a) ? ' · ' + esc(quem(a)) : ''}${a.local ? ' · ' + esc(a.local) : ''}</small></div></div>`;
@@ -508,8 +541,8 @@ function padronizarDescricoes() {
       b.disabled = true; await tentar(async () => { try { for (const x of v) await ok(sb.from(x.ent).update({ [TIT[x.ent]]: x.novo }).eq('id', x.r.id).select().single()); fim(); toast(`${plural(v.length, 'descrição trocada', 'descrições trocadas')}.`); } finally { await atualizar(); } }); b.disabled = false; });
 }
 function listaReceitas(l, nada) {
-  return `<div class="painel">${l.map(r => `<div class="item"><div class="c"><button class="abre" data-abrir="receitas:${r.id}">${esc((naoAnexo(r) ? tituloRec(r) : r.itens) || r.tipo)}</button> ${tagVis(r)} ${r.pendencias.length || !naoAnexo(r) ? '' : '<span class="tag ok">Completa</span>'}${meu(r) && !naoAnexo(r) ? ` <span class="tag">${codRec(r)}</span>` : ''}${meu(r) && naoAnexo(r) ? ` <span class="tag">${codRec(r)}</span>${notasDe(r).length ? ` <span class="tag ok">${plural(notasDe(r).length, 'nota', 'notas')} ✓</span>` : r.ressarcir ? ' <span class="tag warn">Falta a nota</span>' : ''}` : ''}${legenda('receitas', r, `${esc(r.tipo)} de ${fmtData(r.data_emissao) || 'data não informada'}${r.profissional ? ' · ' + esc(r.profissional) : ''}${quem(r) ? ' · ' + esc(quem(r)) : ''}`, esc(r.profissional || ''))}
-      ${r.valida_ate ? `<span class="tag ${r.valida_ate < hoje() ? '' : r.uso_continuo && diasAte(r.valida_ate) <= 30 ? 'warn' : 'info'}">${r.valida_ate < hoje() ? 'Não serve mais para novas compras' : 'Compre remédios até ' + fmtData(r.valida_ate)}</span>` : ''}${pd(r)}</div>${meu(r) ? `<div class="a">${verRec(r)}${editar('receitas', r)}${naoAnexo(r) && (r.ressarcir || r.uso_continuo) ? `<button class="btn small" data-notade="${r.id}">Lançar a nota</button>` : ''}</div>` : ''}</div>`).join('') || vazio(nada)}</div>`;
+  return `<div class="painel">${l.map(r => `<div class="item">${meu(r) ? mini(r.arquivo, codRec(r)) : ''}<div class="c"><button class="abre" data-abrir="receitas:${r.id}">${esc((naoAnexo(r) ? tituloRec(r) : r.itens) || r.tipo)}</button> ${tagVis(r)} ${r.pendencias.length || !naoAnexo(r) ? '' : '<span class="tag ok">Completa</span>'}${meu(r) && !naoAnexo(r) ? ` <span class="tag">${codRec(r)}</span>` : ''}${meu(r) && naoAnexo(r) ? ` <span class="tag">${codRec(r)}</span>${notasDe(r).length ? ` <span class="tag ok">${plural(notasDe(r).length, 'nota', 'notas')} ✓</span>` : r.ressarcir ? ' <span class="tag warn">Falta a nota</span>' : ''}` : ''}${legenda('receitas', r, `${esc(r.tipo)} de ${fmtData(r.data_emissao) || 'data não informada'}${r.profissional ? ' · ' + esc(r.profissional) : ''}${quem(r) ? ' · ' + esc(quem(r)) : ''}`, esc(r.profissional || ''))}
+      ${r.valida_ate ? `<span class="tag ${r.valida_ate < hoje() ? '' : r.uso_continuo && diasAte(r.valida_ate) <= 30 ? 'warn' : 'info'}">${r.valida_ate < hoje() ? 'Não serve mais para novas compras' : 'Compre remédios até ' + fmtData(r.valida_ate)}</span>` : ''}${pd(r)}</div>${meu(r) ? `<div class="a">${verRec(r)}${editar('receitas', r)}${naoAnexo(r) && (r.ressarcir || r.uso_continuo) ? `<button class="btn small" data-notade="${r.id}">Lançar a nota</button>` : ''}${btExcluir('receitas', r)}</div>` : ''}</div>`).join('') || vazio(nada)}</div>`;
 }
 // ---------- pesquisa ----------
 // procura em todos os campos de texto, sem diferenciar maiúscula nem acento; precisa ter todas as palavras
@@ -587,7 +620,7 @@ const TELAS = {
     const exs = examesDe(), h = historico(), nomes = [...h.keys()].sort((a, b) => h.get(a).nome.localeCompare(h.get(b).nome)); if (!h.has(V.exame)) V.exame = nomes.find(n => h.get(n).pontos.length > 1) || nomes[0] || '';
     const s = h.get(V.exame), topo = `<div class="linha"><h2>Exames</h2><span class="sp"></span>${selPessoa('pessoaEx', V.pessoaEx)}<button class="btn" data-vera>Prompt Vera Health</button><button class="btn primary" data-novo="exames">+ Exame</button></div>${chips([['evolucao', 'Evolução'], ['lista', `Exames (${exs.length})`]], V.subEx, 'subex')}`;
     if (V.subEx === 'lista') return topo + btDesc() + `<div class="painel">${exs.map(e => { const rs = D.resultados.filter(r => r.exame_id === e.id), f = rs.filter(foraRef).length, falta = [!rs.length && !e.laudo && e.tipo !== 'Imagem' && 'sem resultados', meu(e) && !e.arquivo && 'sem arquivo'].filter(Boolean);
-      const nRes = `${plural(rs.length, 'resultado', 'resultados')}${f ? ` · <span class="fora">${f} fora da referência</span>` : ''}`; return `<div class="item"><div class="c"><button class="abre" data-abrir="exames:${e.id}">${esc(e.titulo)}</button> ${tagVis(e)}${meu(e) ? ` <span class="tag">${codExame(e)}</span>` : ''} ${falta.map(x => `<span class="tag warn">${x}</span>`).join(' ')}${legenda('exames', e, `${fmtData(e.data)}${e.laboratorio ? ' · ' + esc(e.laboratorio) : ''} · ${nRes}`, `${e.laboratorio ? esc(e.laboratorio) + ' · ' : ''}${nRes}`)}</div>${meu(e) && e.arquivo ? `<div class="a"><button class="btn small" data-ver="${esc(e.arquivo)}">Abrir arquivo</button></div>` : ''}</div>`; }).join('') || vazio('Nenhum exame cadastrado.')}</div>`;
+      const nRes = `${plural(rs.length, 'resultado', 'resultados')}${f ? ` · <span class="fora">${f} fora da referência</span>` : ''}`; return `<div class="item">${meu(e) ? mini(e.arquivo, codExame(e)) : ''}<div class="c"><button class="abre" data-abrir="exames:${e.id}">${esc(e.titulo)}</button> ${tagVis(e)}${meu(e) ? ` <span class="tag">${codExame(e)}</span>` : ''} ${falta.map(x => `<span class="tag warn">${x}</span>`).join(' ')}${legenda('exames', e, `${fmtData(e.data)}${e.laboratorio ? ' · ' + esc(e.laboratorio) : ''} · ${nRes}`, `${e.laboratorio ? esc(e.laboratorio) + ' · ' : ''}${nRes}`)}</div>${meu(e) ? `<div class="a">${ver(e.arquivo, 'Abrir arquivo')}${btExcluir('exames', e)}</div>` : ''}</div>`; }).join('') || vazio('Nenhum exame cadastrado.')}</div>`;
     if (!s) return topo + `<div class="painel">${vazio('Os resultados que você cadastrar se acumulam aqui, com a evolução de cada um.')}</div>`;
     const num = s.pontos.filter(p => p.valor != null);
     return topo + `<div class="painel"><div class="linha"><h3 style="margin:0">${esc(s.nome)}${s.unidade ? ` (${esc(s.unidade)})` : ''}</h3><span class="sp"></span><select id="selExame" aria-label="Resultado">${optar(nomes.map(n => [n, h.get(n).nome]), V.exame)}</select></div>
@@ -610,8 +643,8 @@ const TELAS = {
     const q = k => todas.filter(F[k]).length, cor = { 'A enviar': '', Enviada: 'info', Devolvida: 'warn', Aprovada: 'ok', Paga: 'ok', Indeferida: 'warn', 'Não pedir': '' };
     return topo + avisoPrazo() + chips([['todas', `Todas (${q('todas')})`], ['pend', `Com pendência (${q('pend')})`], ['prontas', `Prontas para enviar (${q('prontas')})`], ['andam', `No Salus (${q('andam')})`], ['pagas', `Pagas (${q('pagas')})`], ...(q('semrec') || V.filtro === 'semrec' ? [['semrec', `Falta receita (${q('semrec')})`]] : []), ...(q('semnota') + nr.length || V.filtro === 'semnota' ? [['semnota', `Falta nota (${q('semnota') + nr.length})`]] : [])], V.filtro, 'filtro')
       + btDesc() + (faltaCpf().length ? `<div class="linha"><button class="btn small" data-confcpf>Conferir CPF nos documentos (${faltaCpf().length})</button></div>` : '')
-      + (V.filtro === 'semnota' && nr.length ? '<h3 style="margin:0 0 8px">Receitas esperando a nota</h3>' + listaReceitas(nr, '') : '') + (V.filtro === 'semnota' && nr.length && !q('semnota') ? '' : `<div class="painel">${todas.filter(F[V.filtro]).map(d => { const foi = jaFoi(d), x = foi ? d.no_conjuge : d; return `<div class="item"><div class="c"><button class="abre" data-abrir="despesas:${d.id}">${esc(x.descricao)}</button> ${tagVis(d)}${meu(d) ? ` <span class="tag">${codNota(d)}</span>` : ''} ${foi ? '<span class="tag ok">Enviado ao Salus</span> ' : ''}${foi && x.situacao === 'Enviada' ? '' : `<span class="tag ${cor[x.situacao]}">${x.situacao}</span>`} ${!foi && d.situacao === 'A enviar' && !d.pendencias.length ? '<span class="tag ok">Completa</span>' : ''}
-        ${legenda('despesas', d, `${esc(d.categoria)} · ${fmtData(d.data_despesa) || 'sem data'}${quem(d) ? ' · ' + esc(quem(d)) : ''}${d.fornecedor ? ' · ' + esc(d.fornecedor) : ''}`, esc([d.categoria, d.fornecedor].filter(Boolean).join(' · ')))}${parDaNota(d)}${avisoMesma(d)}${foi ? '' : pd(d)}</div><div class="a"><b>${x.valor ? fmtR$(x.valor) : ''}</b>${meu(d) ? verDesp(d) + editar('despesas', foi ? { ...d, pendencias: [] } : d) + (!foi && d.situacao === 'A enviar' && d.pendencias.length ? `<button class="btn small" data-naodesp="${d.id}">Não é despesa</button>` : '') : ''}${meu(d) && !foi && ['A enviar', 'Devolvida'].includes(d.situacao) ? `<button class="btn small${d.pendencias.length ? '' : ' primary'}" data-enviada="${d.id}">Marcar como enviada</button>` : ''}</div></div>`; }).join('') || vazio('Nada por aqui.')}</div>`) + `
+      + (V.filtro === 'semnota' && nr.length ? '<h3 style="margin:0 0 8px">Receitas esperando a nota</h3>' + listaReceitas(nr, '') : '') + (V.filtro === 'semnota' && nr.length && !q('semnota') ? '' : `<div class="painel">${todas.filter(F[V.filtro]).map(d => { const foi = jaFoi(d), x = foi ? d.no_conjuge : d; return `<div class="item">${meu(d) ? mini(d.comprovante_arquivo, codNota(d)) : ''}<div class="c"><button class="abre" data-abrir="despesas:${d.id}">${esc(x.descricao)}</button> ${tagVis(d)}${meu(d) ? ` <span class="tag">${codNota(d)}</span>` : ''} ${foi ? '<span class="tag ok">Enviado ao Salus</span> ' : ''}${foi && x.situacao === 'Enviada' ? '' : `<span class="tag ${cor[x.situacao]}">${x.situacao}</span>`} ${!foi && d.situacao === 'A enviar' && !d.pendencias.length ? '<span class="tag ok">Completa</span>' : ''}
+        ${legenda('despesas', d, `${esc(d.categoria)} · ${fmtData(d.data_despesa) || 'sem data'}${quem(d) ? ' · ' + esc(quem(d)) : ''}${d.fornecedor ? ' · ' + esc(d.fornecedor) : ''}`, esc([d.categoria, d.fornecedor].filter(Boolean).join(' · ')))}${parDaNota(d)}${avisoMesma(d)}${foi ? '' : pd(d)}</div><div class="a"><b>${x.valor ? fmtR$(x.valor) : ''}</b>${meu(d) ? verDesp(d) + editar('despesas', foi ? { ...d, pendencias: [] } : d) + (!foi && d.situacao === 'A enviar' && d.pendencias.length ? `<button class="btn small" data-naodesp="${d.id}">Não é despesa</button>` : '') : ''}${meu(d) && !foi && ['A enviar', 'Devolvida'].includes(d.situacao) ? `<button class="btn small${d.pendencias.length ? '' : ' primary'}" data-enviada="${d.id}">Marcar como enviada</button>` : ''}${meu(d) ? btExcluir('despesas', d) : ''}</div></div>`; }).join('') || vazio('Nada por aqui.')}</div>`) + `
       ${V.filtro === 'prontas' ? '<p class="dica"><b>Ao pedir:</b> um pedido para cada nota, junto com a receita dela, mesmo que a receita já tenha ido em outro pedido. O mês da despesa é o mês da nota.</p>' : ''}<p class="dica">O pedido é feito por você em <a href="https://apps.tjrs.jus.br/salus" target="_blank" rel="noopener">apps.tjrs.jus.br/salus</a>, menu Solicitações, Despesas extraordinárias. Este site só confere e organiza os documentos.${lugarPadrao() ? ` Anexe a nota e a receita a partir da sua pasta padrão: <b style="overflow-wrap:anywhere">${esc(lugarPadrao())}</b>, subpasta ${SUBPASTAS.nota}.` : ''}</p>`;
   },
   fichas() {
@@ -765,6 +798,7 @@ document.addEventListener('click', e => {
   if ('personalizar' in s) return abrirAtalhos();
   if (s.novo) return novo(s.novo);
   if (s.abrir) { const [t, id] = s.abrir.split(':'); const r = D[TAB[t] || t].find(x => x.id === +id); return r ? abrirForm(t, r) : tentar(async () => { await atualizar(); toast('Esse registro não existe mais.'); }); }
+  if (s.excluir) { const [t, id] = s.excluir.split(':'), r = D[t].find(x => x.id === +id); return r && excluir(t, r); }
   if (s.ver) return abrirArquivo(s.ver); if ('vera' in s) return abrirVera(); if ('csv' in s) return baixarCsv();
   if (s.despesa) { const a = D.agenda.find(x => x.id === +s.despesa); return abrirForm('despesas', null, { agenda_id: a.id, categoria: CATEG[a.tipo], descricao: a.titulo, fornecedor: a.profissional || a.local, pessoa_id: a.pessoa_id, data_despesa: isoLocal(new Date(a.inicio)) }, () => tentar(async () => { if (a.situacao === 'Agendado') { await ok(sb.from('agenda').update({ situacao: 'Realizado' }).eq('id', a.id)); await atualizar(); } })); }
   if (s.semcusto) { const a = D.agenda.find(x => x.id === +s.semcusto); return tentar(async () => { await ok(sb.from('despesas').insert({ agenda_id: a.id, categoria: CATEG[a.tipo], descricao: a.titulo, pessoa_id: a.pessoa_id, data_despesa: isoLocal(new Date(a.inicio)), situacao: 'Não pedir', observacoes: 'Sem custo' })); await atualizar(); }); }
