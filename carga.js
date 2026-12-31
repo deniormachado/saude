@@ -377,12 +377,19 @@ function descPadrao(ent, r) { // descrição curta, sem repetir data, tipo nem p
 const semSangue = s => String(s ?? '').replace(/^Exame de sangue \((.*)\)$/, '$1'), tipoExame = (sg, t) => sg || /^exame de sangue/i.test(t || '') ? 'Exame de sangue' : 'Exame', nomeGrupo = k => k === 'outros' ? 'Anexo' : GRUPOS_ANEXO.find(g => g[0] === k)[1];
 const nomeDoDoc = ({ tipo, sangue, c }) => tipo === 'Despesa' ? nomeNovo({ ...c, par: recNoSite(c.receita) ? codRec(recNoSite(c.receita)) : '', tipo: c.comprovante_tipo || 'Despesa', detalhe: c.descricao || c.fornecedor }) : tipo === 'Exame' ? nomeNovo({ ...c, tipo: tipoExame(sangue, c.titulo), detalhe: semSangue(c.titulo) })
   : tipo === 'Anexo' ? nomeNovo({ ...c, tipo: nomeGrupo(grupoCarga({ c })), detalhe: c.descricao }) : CAMPOS_CARGA[tipo] ? nomeNovo({ ...c, tipo, detalhe: tituloRec({ ...c, tipo }) || c.itens }) : '';
+function nomeDoReg(ent, r) { // nome padrão do arquivo de um registro já lançado
+  if (ent === 'despesas') { const x = D.receitas.find(y => y.id === r.receita_id); return nomeNovo({ par: [x ? codRec(x) : semRec().includes(r) ? SEM_PAR : '', codNota(r)].filter(Boolean).join(' '), reserva: (x && tituloRec(x)) || r.categoria, tipo: r.comprovante_tipo || 'Despesa', data: r.data_despesa, pessoa_id: r.pessoa_id, detalhe: r.descricao || r.fornecedor }); }
+  if (ent === 'exames') return nomeNovo({ par: codExame(r), reserva: r.laboratorio, tipo: tipoExame(false, r.titulo), data: r.data, pessoa_id: r.pessoa_id, detalhe: semSangue(r.titulo) });
+  return nomeNovo({ par: codRec(r), reserva: notasDe(r)[0]?.descricao || (r.itens || '').split('\n')[0], tipo: r.tipo === 'Anexo' ? nomeGrupo(grupoAnexo(r)) : r.tipo, data: r.data_emissao, pessoa_id: r.pessoa_id, detalhe: r.tipo === 'Anexo' ? r.itens : tituloRec(r) });
+}
 function nomeDoSite(h) {
-  if (!h) return ''; const tem = a => !!a?.includes(h); let r;
-  if (r = D.despesas.find(x => meu(x) && tem(x.comprovante_arquivo))) { const x = D.receitas.find(y => y.id === r.receita_id); return nomeNovo({ par: [x ? codRec(x) : semRec().includes(r) ? SEM_PAR : '', codNota(r)].filter(Boolean).join(' '), reserva: (x && tituloRec(x)) || r.categoria, tipo: r.comprovante_tipo || 'Despesa', data: r.data_despesa, pessoa_id: r.pessoa_id, detalhe: r.descricao || r.fornecedor }); }
-  if (r = D.exames.find(x => meu(x) && tem(x.arquivo))) return nomeNovo({ par: codExame(r), reserva: r.laboratorio, tipo: tipoExame(false, r.titulo), data: r.data, pessoa_id: r.pessoa_id, detalhe: semSangue(r.titulo) });
-  if (r = D.receitas.find(x => meu(x) && tem(x.arquivo))) return nomeNovo({ par: codRec(r), reserva: notasDe(r)[0]?.descricao || (r.itens || '').split('\n')[0], tipo: r.tipo === 'Anexo' ? nomeGrupo(grupoAnexo(r)) : r.tipo, data: r.data_emissao, pessoa_id: r.pessoa_id, detalhe: r.tipo === 'Anexo' ? r.itens : tituloRec(r) });
+  if (h) for (const [ent, c] of [['despesas', 'comprovante_arquivo'], ['exames', 'arquivo'], ['receitas', 'arquivo']]) { const r = D[ent].find(x => meu(x) && x[c]?.includes(h)); if (r) return nomeDoReg(ent, r); }
   return '';
+}
+// linha de baixo nas listas: o nome do arquivo (que já diz data, tipo e pessoa) e, depois, só o que ele não diz; sem arquivo ou sem nome, a legenda completa
+function legenda(ent, r, completa, resto) {
+  const a = meu(r) && r[ent === 'despesas' ? 'comprovante_arquivo' : 'arquivo'], n = a && nomeDoReg(ent, r); if (n) return `<small class="arq">${esc(n + (/\.[a-z0-9]{2,5}$/i.exec(a)?.[0] || ''))}</small>${resto ? `<small>${resto}</small>` : ''}`;
+  return `<small>${completa}</small>${meu(r) ? `<small>${a ? 'Nome do arquivo: falta a data ou a pessoa' : 'Sem arquivo'}</small>` : ''}`;
 }
 const nomeAtual = onde => semExt(onde.split('/').at(-1)), jaTemNome = (onde, novo) => mesmo(nomeAtual(onde), novo) || mesmo(nomeAtual(onde).replace(/ \(\d+\)$/, ''), novo);
 function paraRenomear() { // do filtro atual, mais os já lançados quando a lista está inteira à vista
