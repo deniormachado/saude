@@ -21,6 +21,17 @@ for (const l of ['X; 0,00012; g; 0,0005-1,23456', 'Glicose; 92; mg/dL; 70-99', '
 t('≥ e ≤', F.lerResultados('A; 1; u; ≥ 40\nB; 1; u; ≤ 5').map(r => [r.ref_min, r.ref_max]), [[40, null], [null, 5]]);
 falha('referência trocada', () => F.lerResultados('A; 1; u; 9-2'), /maior que a máxima/);
 const le = l => F.acharResultados(l);
+{ // modelo do Laboratório Iberleo (dados inventados)
+  const cab = 'Paciente: FULANO DE TAL Idade: 65 Anos 1 Meses 2 Dias\nCNES: 2224577 Alvará: 1\n', pe = 'Exame realizado pelo Laboratório de apoio Pardini NTA-POA CNES: 5433401\nLiberado por: Dra. Beltrana - CRBM-5: 1 | CNES Matriz: 2224488 - 02/03/2025 às 11:09\n', ex = (n, ...l) => n + ' Data Coleta: 01/03/2025 às 08:00:00\n' + l.join('\n') + '\n' + pe;
+  const lau = cab + ex('Hemograma Completo', 'V.C.M 90,1 fL 83,0 a 101,0 fL', 'Leucócitos 6.100 /mm 3 4.000 a 10.000 /mm³', 'Linfócitos 30,0 % 1.830 /mm 3 1.000 a 3.000')
+    + ex('Bilirrubina Total e Frações', 'Bilirrubina Total: 0,80 mg/dL Valores de Referência:', 'Bilirrubina Direta: 0,50 mg/dL Bilirrubina Total: Até 1,20 mg/dL', 'Bilirrubina Indireta: 0,30 mg/dL Bilirrubina Direta: Até 0,40 mg/dL')
+    + ex('TGO - Transaminase', 'Resultado: 20 U/L Valores de Referência:', '7-15 anos 10-41 U/L 5-36 U/L', 'Adultos 11-39 U/L 10-37 U/L') + ex('TSH - Hormônio', 'Resultado: 2,50 uIU/mL Valores de Referência:', '12 a 20 anos: 0,51 a 4,30 uIU/ml', 'Acima de 20 anos: 0,27 a 5,10 uIU/mL')
+    + ex('PSA - Antígeno Prostático Específico', 'Resultado: 1,10 ng/mL Valores de Referência:', 'Material: Soro Homens: Até 60 anos: Até 2,5 ng/mL', 'Método: X Acima de 60 anos: Até 4,0 ng/mL') + ex('Colesterol LDL', 'Resultado: 90 mg/dL Valores de referência:', 'Desejável < 130 mg/dL', 'acima de 20 anos:', 'Pacientes com baixo risco cardiovascular: Inferior a 115 mg/dL')
+    + ex('PTH', 'Resultado: 50 pg/mL De 18 a 94 pg/mL') + ex('VDRL', 'Resultado: Não Reagente Valor de Referência:');
+  const comum = tgo => 'VCM; 90,1; fL; 83-101\nLeucócitos; 6100; /mm³; 4000-10000\nLinfócitos; 30; %\nLinfócitos (contagem); 1830; /mm³; 1000-3000\nBilirrubina Total; 0,8; mg/dL; até 1,2\nBilirrubina Direta; 0,5; mg/dL; até 0,4\nBilirrubina Indireta; 0,3; mg/dL\nTGO; 20; U/L' + tgo + '\nTSH; 2,5; µUI/mL; 0,27-5,1\nPSA Total; 1,1; ng/mL; até 4\nColesterol LDL; 90; mg/dL\nPTH; 50; pg/mL; 18-94';
+  t('Iberleo: homem', F.acharResultados(lau, 'Masculino'), comum('; 11-39')); t('Iberleo: mulher', F.acharResultados(lau, 'Feminino'), comum('; 10-37')); t('Iberleo: sem sexo na ficha', F.acharResultados(lau), comum(''));
+  t('Iberleo: criança sem referência de adulto', F.acharResultados(lau.replace('65 Anos', '9 Anos'), 'Masculino').split('\n').find(l => /^TSH/.test(l)), 'TSH; 2,5; µUI/mL'); t('Iberleo: laboratório', F.extrair(lau, 'a.pdf').c.laboratorio, 'Laboratório Iberleo');
+}
 for (const [l, r] of [['TSH < 0,01 µUI/mL 0,4 a 4,0', 'TSH; < 0,01; µUI/mL; 0,4-4'], ['TSH 2,35 µUI/mL 0,4 a 4,0', 'TSH; 2,35; µUI/mL; 0,4-4'], ['VITAMINA B12 350 pg/mL 200 a 900', 'VITAMINA B12; 350; pg/mL; 200-900'],
   ['T4 LIVRE 1,2 ng/dL 0,7 a 1,8', 'T4 LIVRE; 1,2; ng/dL; 0,7-1,8'], ['CA 125 12,5 U/mL até 35', 'CA 125; 12,5; U/mL; até 35'], ['CA 19-9 8,0 U/mL até 37', 'CA 19-9; 8; U/mL; até 37'], ['25-HIDROXIVITAMINA D 32 ng/mL', '25-HIDROXIVITAMINA D; 32; ng/mL'],
   ['HEMOGLOBINA GLICADA 5,6 %', 'HEMOGLOBINA GLICADA; 5,6; %'], ['Hemoglobina: 14,2 g/dL 13,0 a 17,0', 'Hemoglobina; 14,2; g/dL; 13-17'], ['Leucócitos 6.500 /mm³ 4.000 a 10.000', 'Leucócitos; 6500; /mm³; 4000-10000'], ['Glicose; jejum 92 mg/dL', 'Glicose, jejum; 92; mg/dL'],
