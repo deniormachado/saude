@@ -175,7 +175,7 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar, lerJa) { // lerJa: l�
   const docGuardado = dono && reg && (ent === 'despesas' ? reg.comprovante_arquivo : ent === 'receitas' && naoAnexo(reg) && reg.arquivo);
   const rotulo = ent === 'receitas' && v0.tipo === 'Anexo' ? 'anexo' : E.nome, novo = E.fem === 0 || rotulo === 'anexo' ? 'Novo' : 'Nova';
   dlg.innerHTML = `<div class="dhead"><h2>${reg ? rotulo[0].toUpperCase() + rotulo.slice(1) : novo + ' ' + rotulo}</h2><button class="x" type="button" data-x aria-label="Fechar">×</button></div>
-    <div class="dbody">${docGuardado ? '<div class="linha"><button class="btn small" type="button" data-lerdoc>Ler dados do documento</button><small data-lido role="status" style="flex:1 1 200px"></small></div>' : ''}${reg ? listaPend(reg) : ''}<form class="grid" id="${id}" autocomplete="off" novalidate>${E.campos.map(campo).join('')}</form></div>
+    <div class="dbody">${docGuardado ? '<div class="linha"><button class="btn small" type="button" data-lerdoc>Ler dados do documento</button><small data-lido role="status" style="flex:1 1 200px"></small></div>' : ''}${reg ? listaPend(reg) + (ent === 'despesas' && dono ? acertaPessoa(reg) : '') : ''}<form class="grid" id="${id}" autocomplete="off" novalidate>${E.campos.map(campo).join('')}</form></div>
     <div class="dfoot">${reg && cuida ? '<button class="btn danger" type="button" data-del>Excluir</button>' : ''}
       ${reg && ent === 'agenda' ? '<button class="btn" type="button" data-ics>Pôr no celular</button>' : ''}<div class="sp"></div>
       <button class="btn" type="button" data-x>Fechar</button>${pode ? '<button class="btn primary" type="button" data-ok>Salvar</button>' : ''}</div>`;
@@ -209,6 +209,9 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar, lerJa) { // lerJa: l�
     if ('ver' in b.dataset) return abrirArquivo(b.dataset.ver);
     if ('foto' in b.dataset) return $(`[data-camera="${b.dataset.foto}"]`, form).click();
     if ('ics' in b.dataset) return baixarIcs(reg); if ('lerdoc' in b.dataset) return lerDoc();
+    if (b.dataset.passa) { const cx = b.closest('[data-dif]'), sel = $('[name=pessoa_id]', form), r = difPessoa(reg); if (!r) return cx.remove(); // na nota aberta, muda o campo e quem salva é a pessoa; a receita é outro registro e muda na hora
+      if (b.dataset.passa.startsWith('nota')) { sel.value = r.pessoa_id; sujo = true; cx.innerHTML = '<small>Agora clique em Salvar.</small>'; return; }
+      b.disabled = true; await tentar(async () => { await passarPessoa('rec', reg); const s = $('[name=receita_id]', form); s.innerHTML = opReceitas(s.value); cx.remove(); $$('.pend li', dlg).find(l => /pessoas diferentes/.test(l.textContent))?.remove(); }); b.disabled = false; return; }
     if ('novarec' in b.dataset) return abrirForm('receitas', null, { pessoa_id: Number(ler().pessoa_id) || minhas[0]?.id, itens: ler().descricao }, r => { $('[name=receita_id]', form).innerHTML = opReceitas(r.id); sujo = true; });
     if ('del' in b.dataset) { if (await confirmar(`Excluir ${rotulo}?`, 'Não dá para desfazer.')) await tentar(async () => {
       await ok(sb.from(ent).delete().eq('id', reg.id));
@@ -380,10 +383,19 @@ function escolherNota(d) {
     await pronto(() => { dlg.close(); dlg.remove(); }); } finally { indo = false; inp.value = ''; } }); };
   verMiniaturas(dlg);
 }
+// receita e nota de pessoas diferentes: um clique acerta a que está errada
+const difPessoa = d => { const r = D.receitas.find(x => x.id === d.receita_id); return r && meu(d) && meu(r) && pessoa(r.pessoa_id) && pessoa(d.pessoa_id) && r.pessoa_id !== d.pessoa_id ? r : null; };
+const acertaPessoa = d => { const r = difPessoa(d); if (!r) return ''; const a = esc(pessoa(r.pessoa_id).nome), b = esc(pessoa(d.pessoa_id).nome);
+  return `<div class="linha" data-dif style="margin:6px 0"><small>A receita está para ${a} e a nota, para ${b}.</small><button type="button" class="btn small" data-passa="rec|${d.id}">Passar a receita para ${b}</button><button type="button" class="btn small" data-passa="nota|${d.id}">Passar a nota para ${a}</button></div>`; };
+async function passarPessoa(qual, d) {
+  const r = difPessoa(d); if (!r) return; const p = qual === 'rec' ? d.pessoa_id : r.pessoa_id;
+  await ok((qual === 'rec' ? sb.from('receitas').update({ pessoa_id: p }).eq('id', r.id) : sb.from('despesas').update({ pessoa_id: p, cpf_ok: false }).eq('id', d.id)).select().single()); // na nota, o CPF é conferido de novo
+  await atualizar(); toast(`${qual === 'rec' ? 'Receita' : 'Nota'} passada para ${pessoa(p).nome}.`);
+}
 function parDaNota(d) { // as duas metades do conjunto no cartão da despesa
   if (!meu(d) || d.situacao === 'Não pedir') return ''; const r = D.receitas.find(x => x.id === d.receita_id), cobra = pedidas().includes(d), s = cobra && sugestaoDe(d), falta = t => cobra ? `<span class="tag warn">${t}</span>` : ''; // aprovada ou paga: o que faltou não é mais cobrado
   return `<div class="linha" style="margin:6px 0 0">${d.receita_id ? `<span class="tag ok">Receita ${r ? codRec(r) : ''} ✓</span>` : precisaRec(d) ? falta('Falta a receita') : ''}${d.comprovante_arquivo ? '<span class="tag ok">Nota ✓</span>' : falta('Falta a nota')}${cobra && podeRec(d) ? `<button class="btn small${precisaRec(d) && !d.receita_id ? ' primary' : ''}" data-escrec="${d.id}">${d.receita_id ? 'Trocar receita' : precisaRec(d) ? 'Informar receita' : 'Informar guia'}</button>` : ''}${cobra && r && meu(r) && r.pendencias.length ? `<button class="btn small primary" data-abrir="receitas:${r.id}">Completar receita</button>` : ''}${cobra ? `<button class="btn small${d.comprovante_arquivo ? '' : ' primary'}" data-escnota="${d.id}">${d.comprovante_arquivo ? 'Trocar' : 'Informar'} ${nomeNota(d)}</button>` : ''}</div>`
-    + (s ? `<div class="linha" style="margin:6px 0 0"><small>Pode ser a ${esc(rotReceita(s.r))} (${comoSugere(s)}).</small>${ver(s.r.arquivo, 'Ver receita')}<button class="btn small" data-ligar="${d.id}|${s.r.id}">Ligar</button></div>` : '');
+    + (s ? `<div class="linha" style="margin:6px 0 0"><small>Pode ser a ${esc(rotReceita(s.r))} (${comoSugere(s)}).</small>${ver(s.r.arquivo, 'Ver receita')}<button class="btn small" data-ligar="${d.id}|${s.r.id}">Ligar</button></div>` : '') + (cobra ? acertaPessoa(d) : '');
 }
 const comPend = () => pedidas().filter(d => d.pendencias.length);
 const semDespesa = () => D.agenda.filter(a => meu(a) && a.situacao !== 'Cancelado' && a.tipo !== 'Outro' && new Date(a.inicio) < new Date() && isoLocal(new Date(a.inicio)) >= '2026-10-01' && !D.despesas.some(d => d.agenda_id === a.id));
@@ -738,6 +750,7 @@ document.addEventListener('click', e => {
   if (s.desfaz) return tentar(async () => { await ok(sb.from('doses').delete().eq('id', +s.desfaz)); await atualizar(); });
   if (s.comprei) { const m = D.medicamentos.find(x => x.id === +s.comprei), d = janela(`Comprei ${m.nome}`, `<form class="linha"><input name="q" inputmode="decimal" required placeholder="Quantas unidades" aria-label="Quantas unidades" style="flex:1"><button class="btn primary">Somar ao estoque</button></form>`);
     $('form', d).onsubmit = ev => { ev.preventDefault(); tentar(async () => { const q = lerNum(ev.target.q.value); if (!(q > 0)) throw new Error('Informe a quantidade.'); await ok(sb.from('medicamentos').update({ estoque: Math.max(0, Number(m.estoque || 0)) + q }).eq('id', m.id)); d.remove(); await atualizar(); toast('Estoque atualizado. Lance a nota em Ressarcimento.'); }); }; return; }
+  if (s.passa) { const [q, id] = s.passa.split('|'); b.disabled = true; return tentar(() => passarPessoa(q, D.despesas.find(x => x.id === +id))).then(() => b.disabled = false); }
   if (s.escnota) return escolherNota(D.despesas.find(x => x.id === +s.escnota));
   if (s.escrec) return escolherRec(D.despesas.find(x => x.id === +s.escrec));
   if (s.ligar) { const [d, r] = s.ligar.split('|'); b.disabled = true; return tentar(async () => { try { await ok(sb.from('despesas').update({ receita_id: +r }).eq('id', +d).select().single()); await atualizar(); toast('Receita e nota ligadas. Para trocar, abra a despesa.'); } finally { b.disabled = false; } }); }
