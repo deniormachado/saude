@@ -50,7 +50,7 @@ async function lerFoto(f) {
   const b = await createImageBitmap(f), e = Math.min(1, 2400 / Math.max(b.width, b.height)), tela = document.createElement('canvas'); tela.width = b.width * e; tela.height = b.height * e;
   tela.getContext('2d').drawImage(b, 0, 0, tela.width, tela.height); b.close(); const t = await lerImagem(tela); tela.width = 0; return t;
 }
-const LEITURA = 9; // muda quando a leitura melhora: o que foi lido antes pode ser relido
+const LEITURA = 10; // muda quando a leitura melhora: o que foi lido antes pode ser relido
 async function lerDocumento(f, onde) {
   let texto = '', leu = '', img = false;
   try {
@@ -181,6 +181,16 @@ function laudoNoSite(d) { // mesma data e, nos resultados, pelo menos 8 de cada 
   return D.exames.filter(e => meu(e) && e.data === d.c.data).find(e => { const b = D.resultados.filter(r => r.exame_id === e.id && r.valor != null).map(r => Number(r.valor)), t = Math.max(a.length, b.length); let iguais = 0; for (const v of a) { const i = b.indexOf(v); if (i >= 0) { iguais++; b.splice(i, 1); } } return iguais / t >= .8; });
 }
 const tituloSangue = (s, sim) => { const x = s.replace(/^Exame de sangue \((.*)\)$/, '$1'); return sim && !/sangue|hemograma/i.test(x) ? `Exame de sangue (${x})` : x; };
+// número da nota dentro da chave de acesso: 50 números na nota de serviço nacional, 44 na de produto; vazio se não for chave
+const numDaChave = n => (n.length === 50 ? n.slice(23, 36) : n.length === 44 && /^(55|65)$/.test(n.slice(20, 22)) ? n.slice(25, 34) : '').replace(/^0+/, '');
+function acharNumNota(texto, recibo) {
+  const servico = /\bnfs-?e\b/i.test(texto), chave = () => (texto.match(/(?<!\d)\d(?:[ .]?\d){43,49}(?!\d)/g) || []).map(x => numDaChave(x.replace(/\D/g, ''))).find(Boolean) || '';
+  if (servico) { // o título "NÚMERO DA NFS-e" divide a linha com outros, e o número vem no começo da linha de baixo
+    const n = /n[uú]mero da nfs-?e[ \t]*:?[ \t]*(\d{1,15})(?![\d\/.,\-])/i.exec(texto)?.[1] || /n[uú]mero da nfs-?e[^\d\n]*\n[ \t]*(\d{1,15})(?![\d\/.,\-])/i.exec(texto)?.[1] || chave(); if (n) return n.replace(/^0+(?=\d)/, '');
+  }
+  for (const m of texto.matchAll(/(?:nota fiscal|\bnf[sc]?-?e\b|danfe|recibo|n[uú]mero da nota)([^\d\n]{0,45}?)(\d[\d.]*)(?![\d\/.,\-])/gi)) if (!/ambiente|chave|s[eé]rie/i.test(m[1]) && m[2].replace(/\D/g, '').length <= 15) return m[2];
+  return (recibo && /n[uú]mero[^\d\n]{0,20}(\d[\d.]*)(?![\d\/.,\-])/i.exec(texto)?.[1]) || chave();
+}
 function extrair(texto, nome, onde = nome) {
   const t = norm(texto), linhas = texto.split('\n'), titulo = nome.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim(), limpo = s => norm(s).replace(/[\/\\_.-]+/g, ' ').replace(/\bsem receita\b/g, ' '), res = acharResultados(texto, D.pessoas.find(p => p.id === (acharPessoa(t) || pessoaDosCpfs(acharCpfs(texto))))?.sexo), nExames = res ? res.split('\n').length : 0;
   const outro = NAO_LAUDO.test(t) || NORMA.test(t), id = outro ? [] : nExames && ehIberleo(texto) ? ['Exame'] : (t && identificar(t)) || (nExames > 1 && ehSangue(t) ? ['Exame'] : null) || identificarNome(limpo(titulo)) || identificarNome(limpo(onde)) || [], sangue = id[0] === 'Exame' && (t ? ehSangue(t) && (deLaboratorio(t) || !IMAGEM.test(t)) : /sangue|hemograma/.test(limpo(onde)));
@@ -189,7 +199,7 @@ function extrair(texto, nome, onde = nome) {
   const prof = /\bDr(?:a|\(a\))?\.?\s+(\p{Lu}[\p{L}'.]+(?: +(?:d[aeo]s?|(?!CR[MOPN]\b|CREFITO|CPF)\p{Lu}[\p{L}'.]+)){1,5})/u.exec(texto);
   const semDr = !prof && /(?:^|\n)[ \t]*(\p{Lu}[\p{L}'.]+(?: +(?:d[aeo]s?|(?!CR[MO]\b)\p{Lu}[\p{L}'.]+)){1,6})[ \t]*[-–,]?[ \t]*\n?[ \t]*\bCR[MO]\b/u.exec(texto)?.[1] || ''; // receita digital: só o nome, seguido do CRM
   const firma = /raz[aã]o social[: ]+([^\n]{3,80})/i.exec(texto)?.[1] || linhas.find(l => /\b(LTDA|EIRELI|EPP|S\.?\/?A\.?)(?=[\s.,\-]|$)/.test(l)) || '';
-  const num = /(?:nota fiscal|\bnf[sc]?-?e\b|danfe|recibo|n[uú]mero da nota)[^\d\n]{0,45}?(\d[\d.]*)(?![\d\/.,\-])/i.exec(texto)?.[1] || (id[1] === 'Receita Saúde' && /n[uú]mero[^\d\n]{0,20}(\d[\d.]*)(?![\d\/.,\-])/i.exec(texto)?.[1]) || '';
+  const num = acharNumNota(texto, id[1] === 'Receita Saúde');
   const cat = id[2] || (/vacina|imuniza/.test(t) ? 'Vacina' : /psicoterap|psicolog/.test(t) ? 'Psicoterapia' : /farmacia|drogaria|medicamento/.test(t) ? 'Medicamento' : /laboratorio|analises clinicas|exames? laborator/.test(t) ? 'Exame laboratorial' : /consulta/.test(t) ? 'Consulta médica' : /hospital/.test(t) ? 'Serviço hospitalar' : '');
   const cpfs = acharCpfs(texto), pedido = linhas.findIndex(l => /solicito|requisi|solicita[cç][aã]o|pedido de exame/i.test(l));
   const so = linhas.findIndex(l => /\bsolicito\b.{10,}[^:\s]\s*$/i.test(l)), fimSo = l => /^\s*\[|\bCR[MO]\b|\bDra?\b|\bRQE\b|carimbo|assinatura/i.test(l), depoisSo = so < 0 ? [] : linhas.slice(so, so + 9), parou = depoisSo.findIndex(fimSo); // "Solicito vacinação contra...": o pedido está na própria linha, e não depois do título
@@ -556,7 +566,7 @@ function avisoCpf(d) {
   return r === 'nao' && d.cpfs ? `Não achei o CPF de ${pessoa(+d.c.pessoa_id).nome} no documento: o Salus exige` : !d.leu && !d.cpf ? 'Não achei CPF no documento: o Salus exige' : '';
 }
 // a mesma nota em outro arquivo (foto, captura de tela, PDF): mesmo número e mesma data; o valor não conta, porque a leitura pega ora o total, ora o pago
-const numNota = s => { const n = String(s ?? '').replace(/\D/g, ''); return (n.length === 44 ? n.slice(25, 34) : n).replace(/^0+/, ''); }; // 44 números: chave de acesso, com o número da nota dentro
+const numNota = s => { const n = String(s ?? '').replace(/\D/g, ''); return numDaChave(n) || n.replace(/^0+/, ''); };
 function notaRepetida(numero, data, menos) {
   const n = numNota(numero), l = n.length > 2 && data ? D.despesas.filter(x => meu(x) && x.id !== menos && x.data_despesa === data && numNota(x.comprovante_numero) === n) : []; return l.find(x => x.situacao !== 'Não pedir') || l[0];
 }
