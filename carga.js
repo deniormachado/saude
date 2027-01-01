@@ -50,7 +50,7 @@ async function lerFoto(f) {
   const b = await createImageBitmap(f), e = Math.min(1, 2400 / Math.max(b.width, b.height)), tela = document.createElement('canvas'); tela.width = b.width * e; tela.height = b.height * e;
   tela.getContext('2d').drawImage(b, 0, 0, tela.width, tela.height); b.close(); const t = await lerImagem(tela); tela.width = 0; return t;
 }
-const LEITURA = 11; // muda quando a leitura melhora: o que foi lido antes pode ser relido
+const LEITURA = 12; // muda quando a leitura melhora: o que foi lido antes pode ser relido
 async function lerDocumento(f, onde) {
   let texto = '', leu = '', img = false;
   try {
@@ -208,7 +208,7 @@ function extrair(texto, nome, onde = nome) {
   return { tipo: id[0] || '', sangue, dataDe, marca: marcaDe(texto), c: {
     pessoa_id: acharPessoa(t) || pessoaDosCpfs(cpfs), data, descricao: titulo, titulo: tituloSangue(titulo, sangue),
     comprovante_tipo: id[1] || '', categoria: cat, comprovante_numero: num.replace(/\.$/, ''), fornecedor: (firma.replace(/CNPJ.*$/i, '') || (id[1] === 'Receita Saúde' && prof?.[1]) || '').trim().slice(0, 80), valor: acharValor(t),
-    profissional: (prof ? prof[1] : semDr).trim(), registro: reg ? `${reg[1]}${reg[2] || reg[4] ? '-' + (reg[2] || reg[4]) : ''} ${reg[3]}` : '', itens: itens.join('\n').slice(0, 600), uso_continuo: /uso continuo|tempo indeterminado/.test(t),
+    profissional: (prof ? prof[1] : semDr).trim(), registro: reg ? `${reg[1]}${reg[2] || reg[4] ? '-' + (reg[2] || reg[4]) : ''} ${reg[3]}` : '', itens: itens.join('\n').slice(0, 600), uso_continuo: /uso continuo|tempo indeterminado/.test(t), ressarcir: pedeNota(id[0]),
     tipo_exame: !sangue && IMAGEM.test(t || norm(titulo)) ? 'Imagem' : 'Laboratorial', laboratorio: ehIberleo(texto) ? 'Laboratório Iberleo' : acharLab(linhas), _res: id[0] === 'Exame' ? res : '' },
     cpf: cpfs.length > 0, cpfs };
 }
@@ -253,11 +253,11 @@ function lerColado(texto, nome, onde) { // aceita texto simples, "nome; valor; u
     const linha = n => p.slice(0, n).join('; ').replace(/(; ?)+$/, ''); try { lerResultados(linha(4)); res.push(linha(4)); } catch { semRef++; res.push(linha(3)); }
   }
   const x = extrair(limpo, nome, onde), diz = norm(/^tipo[^:\n]*:(.*)$/im.exec(limpo)?.[1]); if (diz && /sangue/.test(diz)) { x.tipo = 'Exame'; x.sangue = true; } else if (diz) { const t = identificarNome(diz); if (t) { x.tipo = t[0]; if (t[1]) x.c.comprovante_tipo = t[1]; if (t[0] !== 'Exame') x.sangue = false; } }
-  x.c.laboratorio = limparLab(linhaLab ?? x.c.laboratorio); if (res.length && !x.tipo) x.tipo = 'Exame'; x.c._res = x.tipo !== 'Exame' ? '' : res.length ? res.join('\n') : acharResultados(resto.join('\n')); return { ...x, semRef, pulados };
+  x.c.laboratorio = limparLab(linhaLab ?? x.c.laboratorio); if (res.length && !x.tipo) x.tipo = 'Exame'; x.c._res = x.tipo !== 'Exame' ? '' : res.length ? res.join('\n') : acharResultados(resto.join('\n')); x.c.ressarcir = pedeNota(x.tipo); return { ...x, semRef, pulados };
 }
 function usarColado(d, texto) { // o que veio no texto vale mais que a leitura automática; pessoa e nome que já estavam ficam
   const x = lerColado(texto, d.f.name, d.onde), avisos = []; if (x.semRef) avisos.push(`${plural(x.semRef, 'referência não entendida', 'referências não entendidas')}`); if (x.pulados) avisos.push(`${plural(x.pulados, 'resultado ilegível ou repetido ficou de fora', 'resultados ilegíveis ou repetidos ficaram de fora')}`);
-  if (x.tipo) { d.tipo = x.tipo; d.sangue = x.sangue; delete d.copia; } if (x.c.data) d.dataDe = x.dataDe; if (x.cpfs.length) { d.cpfs = x.cpfs; d.cpf = true; }
+  if (x.tipo) { if (d.tipo !== x.tipo) d.c.ressarcir = false; d.tipo = x.tipo; d.sangue = x.sangue; delete d.copia; } if (x.c.data) d.dataDe = x.dataDe; if (x.cpfs.length) { d.cpfs = x.cpfs; d.cpf = true; }
   for (const k in x.c) if (x.c[k] && !(d.c[k] && ['pessoa_id', 'descricao', 'titulo'].includes(k))) d.c[k] = x.c[k]; d.c.titulo = tituloSangue(d.c.titulo || '', d.tipo === 'Exame' && d.sangue);
   d.leu = 'Preenchido com o texto colado: confira cada valor com o documento' + (avisos.length ? ' (' + avisos.join('; ') + ')' : ''); d.img = false; d.v = LEITURA; return x;
 }
@@ -752,7 +752,7 @@ $('#tela').addEventListener('change', e => {
   if (x.id === 'cgTodos' && x.value) { filtrados().forEach(d => { if (!d.c.pessoa_id) d.c.pessoa_id = +x.value; }); guardarLista(); return desenhar(); }
   if (x.dataset.k === 'grupo' && aba === 'carga' && CG.filtro === 'anexos') { const y = scrollY, id = x.id; desenhar(); scrollTo(0, y); if (id) $('#' + id)?.focus(); return; } // refaz as contas de cada tipo
   if (x.dataset.k === 'tipo_exame' && aba === 'carga') { const y = scrollY, id = x.id; desenhar(); scrollTo(0, y); $('#' + id)?.focus(); return; } // mostra ou esconde os resultados
-  if ('tipo' in x.dataset && aba === 'carga') { const d = CG.docs[x.dataset.i], sg = x.value === 'Sangue'; d.tipo = sg ? 'Exame' : x.value; if (d.tipo !== 'Não lançar') { d.visto = true; delete d.copiaSite; if (d.copia) delete d.copia; } d.sangue = sg; d.c.titulo = tituloSangue(d.c.titulo || '', sg); if (sg) d.c.tipo_exame = 'Laboratorial'; guardarLista(); const y = scrollY; desenhar(); scrollTo(0, y); }
+  if ('tipo' in x.dataset && aba === 'carga') { const d = CG.docs[x.dataset.i], sg = x.value === 'Sangue'; d.tipo = sg ? 'Exame' : x.value; d.c.ressarcir = pedeNota(d.tipo); if (d.tipo !== 'Não lançar') { d.visto = true; delete d.copiaSite; if (d.copia) delete d.copia; } d.sangue = sg; d.c.titulo = tituloSangue(d.c.titulo || '', sg); if (sg) d.c.tipo_exame = 'Laboratorial'; guardarLista(); const y = scrollY; desenhar(); scrollTo(0, y); }
 });
 $('#tela').addEventListener('click', async e => {
   const b = e.target.closest('button'); if (!b) return;

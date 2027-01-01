@@ -180,6 +180,11 @@ t('laboratório sem dado', ['Laboratório: não consta na imagem', 'Laboratório
 t('anexo: só exige descrição', [F.conferir({ tipo: 'Anexo', c: { descricao: 'Contrato', pessoa_id: 1 } }), F.conferir({ tipo: 'Anexo', c: { pessoa_id: 1 } })[0].length], [[[], []], 1]);
 t('pedido não é exame de sangue', F.extrair('Solicito hemograma e colesterol\n04/02/2022', 'a.pdf').sangue, false); t('nota de laboratório não é exame de sangue', F.extrair('Nota fiscal eletrônica\nHemograma 50,00', 'a.pdf').sangue, false);
 t('data impossível', F.acharData('emissao 31/02/2026', /emiss/), '');
+// receita de remédio ou vacina e pedido de exame já entram para ressarcimento; laudo, exame e anexo, não
+for (const [x, tipo, r] of [['Receituário\nUso oral: Losartana 50 mg', 'Receita', true], ['Solicito vacinação contra gripe, em dose única', 'Requisição', true], ['Solicitação de exames\nHemograma', 'Requisição', true], ['Laudo\nNormal', 'Laudo', false], ['Glicose 92 mg/dL\nValor de referência: 70 a 99', 'Exame', false], ['bom dia', '', false]]) { const d = F.extrair(x, 'x.pdf'); t('ressarcir: ' + x.split('\n')[0], [d.tipo, d.c.ressarcir], [tipo, r]); }
+t('ressarcir pelo texto colado', ['Receita', 'Laudo'].map(x => F.lerColado('Tipo do documento: ' + x + '\n\ntexto', 'a.pdf').c.ressarcir), [true, false]);
+{ const d = { f: { name: 'a.pdf' }, onde: 'a.pdf', tipo: 'Receita', c: { ressarcir: true } }; F.usarColado(d, 'Tipo do documento: Laudo\n\nLaudo normal'); t('virou laudo: sai do ressarcimento', [d.tipo, d.c.ressarcir], ['Laudo', false]);
+  const e = { f: { name: 'a.pdf' }, onde: 'a.pdf', tipo: 'Receita', c: { ressarcir: false } }; F.usarColado(e, 'Tipo do documento: Receita\n\nUso oral'); t('receita colada volta a pedir a nota', e.c.ressarcir, true); }
 for (const [x, r] of [['receituario uso oral', 'Receita'], ['danfe nota fiscal de consumidor', 'Despesa'], ['resultado glicose valor de referencia', 'Exame'], ['solicito hemograma', 'Requisição'], ['bom dia', undefined]]) t('identificar ' + x, F.identificar(x)?.[0], r);
 
 // --- prompt sem identificação

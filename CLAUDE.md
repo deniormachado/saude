@@ -35,6 +35,7 @@ Site estático (GitHub Pages) + Supabase (projeto `saude`). Responder e escrever
 - Medicamento: nota com CPF, só com itens da receita, emitida até 30 dias depois dela; uso contínuo, até 12 meses.
 - Consulta e psicoterapia: despesas a partir de 01/10/2026, com nota fiscal ou Receita Saúde (sem exigir receita).
 - Serviço hospitalar e exame laboratorial: só a nota fiscal com CPF (art. 14-A, II); sem exigir receita nem encaminhamento.
+- Entram para ressarcimento já marcados (`pedeNota`, decisão do usuário em 01/01/2027): receita de remédio, pedido ou receita de vacina (vacina equivale a medicamento) e pedido de exame. Quem lança pode desmarcar. Os mesmos critérios valem no OrganizadorPC (`regras_documentos.json`, `tipos_decidem`): mudou aqui, conferir lá.
 - Um pedido por nota, com a receita dela; o mês da despesa é o mês da nota.
 - Prazo: 31 de janeiro do ano seguinte à despesa. Limite mensal individual.
 - Vacina e procedimento ambulatorial não são citados nas normas lidas: o site avisa para confirmar com o SASS.

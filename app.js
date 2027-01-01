@@ -83,6 +83,7 @@ const atualizar = async () => { await carregar(); desenhar(); };
 
 // ---------- formulários ----------
 const VIS = { c: 'visibilidade', r: 'Quem pode ver', t: 'vis' }, PES = { c: 'pessoa_id', r: 'Para quem', t: 'pessoa' }, OBS = { c: 'observacoes', r: 'Observações', t: 'area' };
+const pedeNota = tipo => ['Receita', 'Requisição'].includes(tipo); // receita de remédio ou vacina e pedido de exame entram para ressarcimento já marcados; quem lança pode desmarcar
 const naoAnexo = v => v.tipo !== 'Anexo'; // anexo: só guardar, sem dados de receita
 // tipo do anexo: o escolhido à mão ou, sem escolha, o primeiro que combinar com a descrição
 const GRUPOS_ANEXO = [['normas', 'Normas e manuais', /\bato \d|resolucao|portaria|instrucao normativa|\bmanual|cartilha/], ['imposto', 'Imposto e renda', /\birpf\b|imposto|contra ?cheque|\bccheque|informe de rendimento|despesas medicas/],
@@ -145,7 +146,7 @@ const opReceitas = v => optar([['', '— escolha —'], ...D.receitas.filter(r =
 
 function abrirForm(ent, reg = null, preset = {}, aoSalvar, lerJa) { // lerJa: lê o documento guardado assim que abre
   const E = ENT[ent], dono = !reg || meu(reg), cuida = dono || (CUIDA.includes(ent) && cuido(reg)), pode = cuida || ent === 'agenda';
-  const minhas = D.pessoas.filter(p => meu(p) || (!reg && p.crianca && CUIDA.includes(ent))), v0 = reg ? { ...reg } : { pessoa_id: minhas[0]?.id, visibilidade: E.vis && casal() ? E.vis : 'eu', ...preset };
+  const minhas = D.pessoas.filter(p => meu(p) || (!reg && p.crianca && CUIDA.includes(ent))), v0 = reg ? { ...reg } : { pessoa_id: minhas[0]?.id, visibilidade: E.vis && casal() ? E.vis : 'eu', ...(ent === 'receitas' ? { ressarcir: pedeNota(preset.tipo || 'Receita') } : {}), ...preset };
   if (ent === 'exames' && reg) v0._res = D.resultados.filter(r => r.exame_id === reg.id).sort((a, b) => a.id - b.id).map(linhaRes).join('\n');
   if (ent === 'pessoas' && reg && dono) v0._cpf = fmtCpf(cpfDe(reg.id));
   const dlg = document.createElement('dialog'), id = 'f' + Math.random().toString(36).slice(2, 7);
@@ -188,6 +189,7 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar, lerJa) { // lerJa: l�
   const segue = v => SEGUE.includes(ent) && junta(pessoa(+v.pessoa_id)); // da criança compartilhada não se escolhe quem vê: é sempre dos dois
   const visiveis = () => { const v = ler(); E.campos.forEach(k => k.se && $(`[data-c="${k.c || k.sc}"]`, form)?.classList.toggle('hidden', !k.se(v))); $('[data-c="visibilidade"]', form)?.classList.toggle('hidden', segue(v)); };
   visiveis(); form.addEventListener('change', visiveis);
+  if (ent === 'receitas' && !reg) form.addEventListener('change', e => { if (e.target.name === 'tipo') $('[name=ressarcir]', form).checked = pedeNota(e.target.value); });
   let sujo = false; form.addEventListener('input', () => sujo = true);
   $$('input[type=file]', form).forEach(inp => { pegarComOrigem(inp); inp.onchange = async e => { // a foto da câmera vai para o campo do arquivo, já reduzida
     const f = inp.files[0], alvo = $(`[name="${inp.dataset.camera || inp.name}"]`, form), caixa = alvo.closest('.anexo'), b = $('[data-ok]', dlg); if (!f) return; alvo.origem = origemDe(inp, e);
