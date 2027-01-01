@@ -7,7 +7,7 @@ const chaveDir = () => 'dir|' + eu, minusc = s => s.normalize('NFC').toLowerCase
 const codigoArq = async f => [...new Uint8Array(await crypto.subtle.digest('SHA-256', await f.arrayBuffer()))].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 40);
 
 async function carregarPastas() {
-  if (!podeMover) return; try { dirPadrao = await local('readonly', s => s.get(chaveDir())) || null; for (const h of await local('readonly', s => s.getAll(IDBKeyRange.bound(chave('raiz|'), chave('raiz|\uffff'))))) origens.set(h.name, h); await verDentro(); } catch (e) { console.warn(e); }
+  if (!podeMover) return; try { dirPadrao = await local('readonly', s => s.get(chaveDir())) || null; const faixa = IDBKeyRange.bound(chave('raiz|'), chave('raiz|\uffff')), [ks, hs] = await Promise.all([local('readonly', s => s.getAllKeys(faixa)), local('readonly', s => s.getAll(faixa))]); ks.forEach((k, i) => origens.set(k.slice(chave('raiz|').length), hs[i])); await verDentro(); } catch (e) { console.warn(e); }
 }
 async function verDentro() { // '' = a pasta inteira já está na padrão; 'pasta/SALUS/' = a padrão fica dentro dela; null = estão separadas
   dentroDe.clear(); if (dirPadrao) for (const [n, h] of origens) try { const b = await dirPadrao.resolve(h) ? null : await h.resolve(dirPadrao); dentroDe.set(n, await dirPadrao.resolve(h) ? '' : b ? [n, ...b].join('/') + '/' : null); } catch (e) { console.warn(e); dentroDe.set(n, null); }
@@ -16,7 +16,16 @@ function dentroPadrao(o) { // arquivo da lista que já está na pasta padrão
   const n = pastaDe(o); if (dentroDe.has(n)) { const p = dentroDe.get(n); return p !== null && minusc(o).startsWith(minusc(p)); }
   const p = pastaPadrao(), e = baseDe(n); if (e && p) return minusc(enderecoDe(o, e)).startsWith(minusc(p + (p.startsWith('/') ? '/' : '\\'))); return !!dirPadrao && mesmo(n, dirPadrao.name);
 }
-async function novaOrigem(h) { origens.set(h.name, h); await verDentro(); try { await local('readwrite', s => s.put(h, chave('raiz|' + h.name))); } catch (e) { console.warn(e); } }
+const rotuloDe = async h => { for (const [k, o] of origens) if (await o.isSameEntry(h)) return k; return ''; }; // como uma pasta já autorizada se chama na lista
+async function novaOrigem(h, nome) { // devolve o nome da pasta na lista: outra pasta de mesmo nome vira "Saúde (2)", para os arquivos de uma não se misturarem com os da outra. O nome sem número fica para a padrão
+  let n = await rotuloDe(h), i = 1; const nova = !n; if (nova) { const pad = dirPadrao && !await dirPadrao.isSameEntry(h) ? dirPadrao.name : ''; n = nome || h.name; while (!nome && (origens.has(n) || pad && mesmo(n, pad))) n = `${h.name} (${++i})`; }
+  if (nova) { conferidos.delete(n); const { [n]: velho, ...resto } = enderecos(); if (velho) localStorage.setItem('saude-pastas', JSON.stringify(resto)); } // o endereço guardado podia ser de outra pasta com este nome
+  origens.set(n, h); await verDentro(); try { await local('readwrite', s => s.put(h, chave('raiz|' + n))); } catch (e) { console.warn(e); } return n;
+}
+async function mesmoLugar(a, b) { // o mesmo arquivo do computador visto por duas pastas da lista, uma dentro da outra: não é repetido
+  const x = origens.get(pastaDe(a)), y = origens.get(pastaDe(b)); if (!x || !y) return false; const fim = o => o.split('/').slice(1), p = await x.resolve(y), q = p ? null : await y.resolve(x);
+  return p ? mesmo(fim(a).join('/'), [...p, ...fim(b)].join('/')) : !!q && mesmo([...q, ...fim(a)].join('/'), fim(b).join('/'));
+}
 
 // ---------- autorização ----------
 const temLicenca = async h => !h.queryPermission || await h.queryPermission({ mode: 'readwrite' }) === 'granted';
@@ -28,12 +37,15 @@ async function autorizar(h, texto) { // o navegador só pergunta logo depois de 
 async function abrirSeletor(id) { try { return await showDirectoryPicker({ id, mode: 'readwrite' }); } catch (e) { if (e.name !== 'AbortError') { console.warn(e); toast('O navegador não liberou essa pasta.'); } return null; } }
 async function escolherPadrao() {
   const h = await abrirSeletor('saude-padrao'); if (!h) return false;
+  if (Object.values(SUBPASTAS).some(s => mesmo(s, h.name)) && !await confirmar(`Usar “${h.name}” como pasta padrão?`, `O site cria dentro da pasta padrão as subpastas ${Object.values(SUBPASTAS).join(', ')}. Se “${h.name}” já é uma delas, cancele e escolha a pasta de cima.`, 'Usar assim mesmo')) return false;
   try { const n = 'teste do site ' + crypto.randomUUID() + '.txt', b = new Blob(['teste']); if (!await escrever(h, n, b)) throw new Error('teste'); await h.removeEntry(n); } catch (e) { console.warn(e); toast('Não consegui gravar nessa pasta. Escolha outra.'); return false; }
   const p = pastaPadrao(); if (p && !mesmo(p.split(/[\\/]/).at(-1), h.name)) { const x = padroes(); delete x[eu]; localStorage.setItem('saude-padrao', JSON.stringify(x)); }
   dirPadrao = h; await verDentro(); try { await local('readwrite', s => s.put(h, chaveDir())); toast(`Pasta padrão: ${h.name}. Testei a gravação e deu certo.`); } catch (e) { console.warn(e); toast('A pasta vale até fechar a página: este navegador não a guardou.'); } return true;
 }
-async function escolherOrigem() { // pasta para a carga, já com licença para mover
-  const h = await abrirSeletor('saude-origem'); if (!h) return; await novaOrigem(h); andar('Abrindo a pasta'); const l = []; try { await percorrer(h, h.name, (a, f) => l.push(f)); } finally { CG.andando = ''; } await lerPasta(l);
+async function buscarEm(n) { // 1: na pasta padrão, sem perguntar qual; 2: em outra, já com licença para mover. Quem decide o que entra é a pasta, e não o botão (dentroPadrao)
+  if (CG.andando) return; const h = n === 1 ? dirPadrao : await abrirSeletor('saude-outra'); if (!h) return; if (n === 1 && !await autorizar(h, `O navegador vai pedir autorização para o site abrir “${h.name}”.`)) return toast('Sem a autorização da pasta, não dá para buscar.');
+  if (n === 2 && await dirPadrao.resolve(h)) toast('Esta é a sua pasta padrão: entra tudo o que é de saúde.');
+  const nome = await novaOrigem(h), l = []; andar('Abrindo a pasta'); try { await percorrer(h, nome, (a, f) => l.push(f)); } catch (e) { console.warn(e); CG.andando = ''; desenhar(); return toast(`Não consegui abrir “${h.name}”. Veja se o disco ou o Google Drive está ligado.`); } CG.andando = ''; if (!l.length) { desenhar(); return toast('A pasta está vazia.'); } await lerPasta(l, dentroPadrao);
 }
 async function percorrer(dir, base, faz) {
   for await (const h of dir.values()) { if (h.name.startsWith('.')) continue; const onde = base + '/' + h.name; if (h.kind === 'directory') { await percorrer(h, onde, faz); continue; } try { const f = await h.getFile(); f.caminho = onde; faz(h, f); } catch (e) { console.warn(e); CG.fora.push([onde, 'não consegui abrir']); } }
@@ -74,11 +86,14 @@ async function moverUm(o, sub, h) {
   if (await levarMd(d, md, dir, t)) await anotarMovido([...o.split('/').slice(0, -1), md].join('/'), lugar + '.md');
 }
 async function liberarPastas(nomes) { // devolve as que ficaram sem autorização
-  const pula = new Set(); for (const n of new Set(nomes)) {
-    if (!n) { pula.add(n); continue; } if (!origens.has(n) && dirPadrao?.name === n) await novaOrigem(dirPadrao);
-    if (origens.has(n)) { if (!await autorizar(origens.get(n))) pula.add(n); continue; }
-    if (!await confirmar(`Onde está a pasta “${n}”?`, 'Escolha essa pasta na janela que vai abrir, para o site poder mexer nos arquivos dela.', 'Escolher')) { pula.add(n); continue; }
-    const h = await abrirSeletor('saude-origem'); if (!h || !mesmo(h.name, n)) { if (h) toast(`Você escolheu “${h.name}”. A pasta é “${n}”.`); pula.add(n); continue; } if (h.name !== n) origens.set(n, h); await novaOrigem(h);
+  if (dirPadrao) await novaOrigem(dirPadrao); const pula = new Set(); for (const n of new Set(nomes)) {
+    if (!n) { pula.add(n); continue; } if (origens.has(n)) { if (!await autorizar(origens.get(n))) pula.add(n); continue; }
+    const real = nomeReal(n), outra = real !== n; let aviso = '', h = null;
+    while (!h) { // pasta errada: diz por quê e pergunta de novo
+      if (!await confirmar(`Onde está a ${outra ? 'outra ' : ''}pasta “${real}”?`, `${aviso}Escolha ${outra ? 'a que na lista é ' : ''}“${n}” na janela que vai abrir, para o site poder mexer nos arquivos dela.`, 'Escolher') || !(h = await abrirSeletor('saude-origem'))) break;
+      const ja = await rotuloDe(h); if (![n, semNumero(n)].some(x => mesmo(h.name, x))) aviso = `A que você escolheu se chama “${h.name}”. `; else if (ja && !mesmo(ja, n)) aviso = `A que você escolheu já está na lista, como “${ja}”. `; else break; h = null;
+    }
+    if (!h) pula.add(n); else if (await novaOrigem(h, n) !== n) origens.set(n, h);
   } return pula;
 }
 async function umPorUm(l, rotulo, faz, ficou) { // cada item começa pelo arquivo; o que falha fica como estava e aparece no fim
@@ -98,7 +113,7 @@ async function moverParaLixeira() {
   const pula = await liberarPastas(l0.flat().filter(Boolean).map(pastaDe)), l = l0.filter(x => !x.some(o => o && pula.has(pastaDe(o)))); if (!l.length) return semAcesso(copiarComando);
   const fim = await umPorUm(l, 'Movendo', async ([o, orig]) => {
     const [d, a] = await acharArq(o), f = await a.getFile(), doc = CG.docs.find(x => x.onde === o); if (doc && await codigoArq(f) !== doc.h) throw new Error('o arquivo mudou depois de lido');
-    if (orig) { let g; try { g = await (await acharArq(orig))[1].getFile(); } catch { throw new Error('ficou no lugar, porque não achei o original'); } if (!doc && await codigoArq(g) !== await codigoArq(f)) throw new Error('ficou no lugar, porque não é mais igual ao original'); }
+    if (orig) { if (await mesmoLugar(o, orig)) throw new Error('ficou no lugar, porque é o próprio original, visto por outra pasta'); let g; try { g = await (await acharArq(orig))[1].getFile(); } catch { throw new Error('ficou no lugar, porque não achei o original'); } if (!doc && await codigoArq(g) !== await codigoArq(f)) throw new Error('ficou no lugar, porque não é mais igual ao original'); }
     const md = await mdDoPar(d, a.name), lx = await d.getDirectoryHandle(LIXEIRA, { create: true }), t = await gravarLivre(lx, semExt(a.name), f); await d.removeEntry(a.name); CG.docs = CG.docs.filter(x => x.onde !== o); CG.fora = CG.fora.filter(x => x[0] !== o); await levarMd(d, md, lx, t);
   }, 'Não foram para a ' + LIXEIRA); toast(`${plural(fim(), 'arquivo movido', 'arquivos movidos')} para a ${LIXEIRA}.`);
 }
@@ -158,7 +173,7 @@ async function baixarFaltam() {
     if (!('gravar' in b.dataset)) return; b.disabled = true; let n = 0, ruim = 0; for (const c of $$('[data-f]:checked', d)) { const x = falta[c.dataset.f]; try { await gravarNaPadrao(subpastaDe(x.p), nome(x), new File([x.b], 'x' + extDe(x.p), { type: x.b.type })); n++; } catch (e) { console.warn(e); ruim++; } }
     fim(); toast(`${plural(n, 'arquivo gravado', 'arquivos gravados')} na pasta padrão.${ruim ? ` ${plural(ruim, 'falhou', 'falharam')}.` : ''}`); });
 }
-function painelMover() {
-  const n = dirPadrao ? paraPadrao().length : 0;
-  return `<div class="painel"${n || !dirPadrao ? ' style="border-color:var(--accent)"' : ''}><div class="linha" style="margin:0"><div style="flex:1 1 260px"><b>${!dirPadrao ? 'Escolha a sua pasta padrão' : n ? plural(n, 'arquivo lançado está fora da pasta padrão', 'arquivos lançados estão fora da pasta padrão') : 'Pasta padrão'}</b><p class="dica" style="margin:4px 0 0;overflow-wrap:anywhere">${!dirPadrao ? 'O que você lançar passa a ser movido para ela pelo próprio site, já com o nome padrão.' : esc(lugarPadrao()) + (n ? '. O site confere a cópia antes de tirar o original.' : '')}</p></div>${dirPadrao ? '<button class="btn small" data-baixar-faltam>Baixar o que falta</button>' : ''}<button class="btn${dirPadrao ? ' small' : ' primary'}" data-padrao>${dirPadrao ? 'Trocar' : 'Escolher'}</button>${n ? '<button class="btn primary" data-mover-padrao>Mover agora</button>' : ''}</div></div>`;
+function painelMover() { // a escolha da pasta e o “Baixar o que falta” ficam no painel das buscas
+  const n = dirPadrao ? paraPadrao().length : 0; if (!n) return '';
+  return `<div class="painel" style="border-color:var(--accent)"><div class="linha" style="margin:0"><div style="flex:1 1 260px"><b>${plural(n, 'arquivo lançado está fora da pasta padrão', 'arquivos lançados estão fora da pasta padrão')}</b><p class="dica" style="margin:4px 0 0;overflow-wrap:anywhere">${esc(lugarPadrao())}. O site confere a cópia antes de tirar o original.</p></div><button class="btn primary" data-mover-padrao>Mover agora</button></div></div>`;
 }
