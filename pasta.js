@@ -83,9 +83,9 @@ function nomeParaGuardar(h, original) { // o nome padrão ou, se falta tipo, dat
 async function moverUm(o, sub, r, h = r) { // r: como achar o registro (registroDe); h: o código do conteúdo
   const [d, a] = await acharArq(o), f = await a.getFile(); if (await dirPadrao.resolve(a)) return; if (await codigoArq(f) !== h) throw new Error('o arquivo mudou depois de lançado'); await levarPara(d, a, f, o, sub, r);
 }
-async function levarPara(d, a, f, o, sub, r) { // da pasta d para a subpasta da padrão, com o nome do registro
-  const md = await mdDoPar(d, a.name), [dir, t] = await gravarNaPadrao(sub, nomeParaGuardar(r, a.name), f), lugar = `${dirPadrao.name}/${sub}/${t}`; if (mesmo(o, lugar + extDe(f.name))) return; await anotarMovido(o, lugar + extDe(f.name)); await d.removeEntry(a.name);
-  if (await levarMd(d, md, dir, t)) await anotarMovido([...o.split('/').slice(0, -1), md].join('/'), lugar + '.md');
+async function levarPara(d, a, f, o, sub, r) { // da pasta d para a subpasta da padrão, com o nome do registro; devolve se algo mudou
+  const md = await mdDoPar(d, a.name), [dir, t] = await gravarNaPadrao(sub, nomeParaGuardar(r, a.name), f), lugar = `${dirPadrao.name}/${sub}/${t}`; if (mesmo(o, lugar + extDe(f.name))) return false; await anotarMovido(o, lugar + extDe(f.name)); await d.removeEntry(a.name);
+  if (await levarMd(d, md, dir, t)) await anotarMovido([...o.split('/').slice(0, -1), md].join('/'), lugar + '.md'); return true;
 }
 async function liberarPastas(nomes) { // devolve as que ficaram sem autorização
   if (dirPadrao) await novaOrigem(dirPadrao); const pula = new Set(); for (const n of new Set(nomes)) {
@@ -189,14 +189,14 @@ async function noSite(f, h, tams) { // como achar (registroDe) o registro que j�
 const codigoDono = r => { const x = registroDe(r); return x ? codigoDoArq({ ent: x[0], r: x[1], c: x[2] }) : ''; };
 async function acertarNome(f, r) { // r: como achar o registro que guarda o arquivo agora; sem ele, o documento saiu do site, e o arquivo vai para a Lixeira
   let d = dirPadrao; for (const x of f.caminho.split('/').slice(1, -1)) d = await d.getDirectoryHandle(x); const a = await d.getFileHandle(f.name);
-  if (r) { await levarPara(d, a, f, f.caminho, subpastaDe(r), r); saiuDe(f.caminho); } else await porNaLixeira(d, a, f, f.caminho); guardarLista();
+  const foi = !r || await levarPara(d, a, f, f.caminho, subpastaDe(r), r); if (!r) await porNaLixeira(d, a, f, f.caminho); else if (foi) saiuDe(f.caminho); guardarLista(); return foi;
 }
-async function acertarCodigos(l) { // ao trocar neste computador: [código, de quem é o antigo quando o conteúdo não diz (foto), arquivo novo]; devolve o que dizer
-  let foram = 0; if (l.length) try {
+async function acertarCodigos(l) { // ao trocar neste computador: [código, de quem é o antigo quando o conteúdo não diz (foto), arquivo novo, renomeia mesmo sem mudar o código]; devolve o que dizer
+  let foram = 0, nomes = 0; if (l.length) try {
     const arqs = []; await percorrer(dirPadrao, dirPadrao.name, (h, f) => { if (ehDoc(f) && l.some(([c]) => c === codigoNoNome(f.name))) arqs.push(f); }); const tams = arqs.length ? await tamanhosNoSite() : null;
-    for (const [c, reserva, novo] of l) for (const f of arqs.filter(f => codigoNoNome(f.name) === c)) { const h = await codigoArq(f); if (novo && await codigoArq(novo) === h) continue;
-      const r = await noSite(f, h, tams) || reserva, dono = r && codigoDono(r); if (dono !== c) { await acertarNome(f, dono ? r : ''); if (!dono) foram++; } }
-  } catch (e) { console.warn(e); } return foram ? ` O arquivo anterior foi para a ${LIXEIRA} da pasta.` : '';
+    for (const [c, reserva, novo, renomeia] of l) for (const f of arqs.filter(f => codigoNoNome(f.name) === c)) { const h = await codigoArq(f); if (novo && await codigoArq(novo) === h) continue;
+      const r = await noSite(f, h, tams) || reserva, dono = r && codigoDono(r); if (dono !== c || renomeia) { const foi = await acertarNome(f, dono ? r : ''); if (!dono) foram++; else if (renomeia && foi) nomes++; } }
+  } catch (e) { console.warn(e); } return (foram ? ` O arquivo anterior foi para a ${LIXEIRA} da pasta.` : '') + (nomes ? ' O arquivo na pasta padrão acompanhou.' : '');
 }
 async function trocado(f, h, tams, donos) { // a troca foi feita em outro aparelho: devolve como achar o registro certo, '' se o documento saiu do site, ou null se o nome está certo ou não há como saber
   const c = codigoNoNome(f.name), x = donos.get(c); if (!/^[RNE]\d+( \(pagamento\))?$/.test(c) || x && (x.p.includes(h) || tams.get(x.p) === f.size)) return null;

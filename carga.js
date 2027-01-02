@@ -421,9 +421,11 @@ function limpaDesc(s, pessoa_id, nota) { // tira do começo o que veio do nome d
   const l = String(s ?? '').replace(/^[0-9a-f]{8}([ -][0-9a-f]{4}){3}[ -][0-9a-f]{12}/i, '').split(/\s+/).filter(Boolean); while (l.length && p(l[0]).every(x => fora.has(x) || SOBRA.test(x))) l.shift();
   const t = l.join(' ').replace(/(^|\s)\d{1,2} \d{1,2} (19|20)?\d{2}$/, ''); return t.charAt(0).toUpperCase() + t.slice(1);
 }
-function tituloRec(r) { // receita: o primeiro item prescrito; o texto inteiro fica na ficha
-  const l = r.tipo === 'Laudo' ? '' : (r.itens || '').split('\n').map(x => x.trim()).find(x => x && !/^(paciente|data d|nome|dra?\b|cr[mo]|cpf|\[)/i.test(x)) || ''; const t = l.length > 60 ? l.slice(0, 61).replace(/\s+\S*$/, '') : l; return t || r.profissional || '';
+const ROT_LAUDO = /^laudo:\s*/i;
+function linhaDoc(r) { // a linha que diz o que o documento é: o primeiro item prescrito. No laudo, o que a leitura põe ali não serve: só vale a linha "Laudo: ...", escrita em "Tipo e nome"
+  const ls = (r.itens || '').split('\n').map(x => x.trim()); return (r.tipo === 'Laudo' ? ls.find(x => ROT_LAUDO.test(x))?.replace(ROT_LAUDO, '') : ls.find(x => x && !/^(paciente|data d|nome|dra?\b|cr[mo]|cpf|\[)/i.test(x))) || '';
 }
+function tituloRec(r) { const l = linhaDoc(r), t = l.length > 60 ? l.slice(0, 61).replace(/\s+\S*$/, '') : l; return t || r.profissional || ''; } // na tela e no nome do arquivo; o texto inteiro fica na ficha
 function descPadrao(ent, r) { // descrição curta, sem repetir data, tipo nem pessoa, que o site e o nome do arquivo já mostram
   if (ent === 'despesas') { const x = D.receitas.find(y => y.id === r.receita_id); return limpaDesc(r.descricao, r.pessoa_id, true) || (x && tituloRec(x)) || r.categoria || r.descricao; }
   if (ent === 'exames') { const x = semSangue(r.titulo), t = limpaDesc(x, r.pessoa_id) || r.laboratorio; return t ? tituloSangue(t, x !== r.titulo) : r.titulo; }

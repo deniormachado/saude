@@ -350,7 +350,7 @@ const pedidas = () => D.despesas.filter(d => meu(d) && !['Não pedir', 'Indeferi
 const cod = (l, r) => l + String(r.id).padStart(2, '0'), codRec = r => cod(naoAnexo(r) ? 'R' : 'A', r), codNota = d => cod('N', d), codExame = e => cod('E', e), // o mesmo código vai no nome do arquivo
   codigoDe = (ent, r) => ent === 'receitas' ? codRec(r) : ent === 'exames' ? codExame(r) : ent === 'despesas' ? [D.receitas.find(x => x.id === r.receita_id)].filter(Boolean).map(codRec).concat(codNota(r)).join(' ') : '', podeRec = d => !direta(d) && !copart(d), notasDe = r => D.despesas.filter(d => meu(d) && d.receita_id === r.id);
 const precisaRec = d => podeRec(d) && !['Serviço hospitalar', 'Exame laboratorial'].includes(d.categoria); // nestes dois a norma pede só a nota; a guia é opcional
-const semRec = () => pedidas().filter(d => precisaRec(d) && !d.receita_id), semNota = () => D.receitas.filter(r => meu(r) && naoAnexo(r) && r.ressarcir && !notasDe(r).length);
+const semRec = () => pedidas().filter(d => precisaRec(d) && !d.receita_id), esperaNota = r => meu(r) && naoAnexo(r) && r.ressarcir && !notasDe(r).length, semNota = () => D.receitas.filter(esperaNota);
 const TERMOS_FORA = new Set('receita receituario requisicao encaminhamento nota fiscal cupom recibo laudo medicamento remedio paciente consulta exame exames tomar dias comprimido comprimidos capsula capsulas caixa caixas oral continuo noite manha antes depois horas para com dose aplicar semana vezes ltda hospital clinica farmacia doutor doutora discriminado'.split(' '));
 const termos = (...l) => { const nomes = new Set(D.pessoas.flatMap(p => norm(p.nome).split(/[^a-z]+/))); return new Set(norm(l.filter(Boolean).join(' ')).split(/[^a-z0-9]+/).filter(p => p.length > 3 && !/^\d+$/.test(p) && !TERMOS_FORA.has(p) && !nomes.has(p))); };
 function sugerirRec(n, recs) { // a receita mais provável: mesma pessoa, dentro do prazo e com o mesmo remédio ou serviço; sem o que foi prescrito, vale só a data
@@ -362,17 +362,18 @@ function sugerirRec(n, recs) { // a receita mais provável: mesma pessoa, dentro
 const minhasRec = () => D.receitas.filter(r => meu(r) && naoAnexo(r)), sugestaoDe = d => meu(d) && !d.receita_id ? sugerirRec({ ...d, data: d.data_despesa }, minhasRec()) : null;
 const comoSugere = s => s.iguais ? 'mesmo nome e dentro do prazo' : 'só a data e a pessoa combinam: confira';
 // ---------- escolher a receita na mão: serve para a foto que ficou sem pessoa, data ou descrição ----------
-function ordemRec(d, recs) { // primeiro as que combinam, depois as que estão sem dados; as de outra pessoa ou fora do prazo ficam no fim
-  const peso = r => { const dias = r.data_emissao && d.data_despesa ? Math.round((Date.parse(d.data_despesa) - Date.parse(r.data_emissao)) / 864e5) : null, prazo = r.uso_continuo ? 365 : d.categoria === 'Medicamento' ? 30 : 180;
-    return [(!r.pessoa_id || !d.pessoa_id ? 1 : r.pessoa_id === d.pessoa_id ? 0 : 3) + (dias === null ? 1 : dias >= 0 && dias <= prazo ? 0 : 2), dias === null ? 0 : Math.abs(dias)]; };
-  return recs.map(r => [peso(r), r]).sort(([a], [b]) => a[0] - b[0] || a[1] - b[1]).map(x => x[1]);
+function pesoPar(d, r) { // primeiro as que combinam, depois as que estão sem dados; as de outra pessoa ou fora do prazo ficam no fim
+  const dias = r.data_emissao && d.data_despesa ? Math.round((Date.parse(d.data_despesa) - Date.parse(r.data_emissao)) / 864e5) : null, prazo = r.uso_continuo ? 365 : d.categoria === 'Medicamento' ? 30 : 180;
+  return [(!r.pessoa_id || !d.pessoa_id ? 1 : r.pessoa_id === d.pessoa_id ? 0 : 3) + (dias === null ? 1 : dias >= 0 && dias <= prazo ? 0 : 2), dias === null ? 0 : Math.abs(dias)];
 }
+const porPeso = l => l.sort(([a], [b]) => a[0] - b[0] || a[1] - b[1]).map(x => x[1]), ordemRec = (d, recs) => porPeso(recs.map(r => [pesoPar(d, r), r]));
+const ordemNota = r => porPeso(D.despesas.filter(d => meu(d) && podeRec(d) && d.receita_id !== r.id).map(d => { const [p, dias] = pesoPar(d, r); return [[p + (d.receita_id ? 10 : 0) - (sugerirRec({ ...d, data: d.data_despesa }, [r])?.iguais ? 5 : 0), dias], d]; })); // a com o mesmo nome vem antes; a que já tem receita, no fim. Vale até a já paga: a receita deixa de esperar a nota
 const mudaRec = (d, r) => ({ ...(naoAnexo(r) ? {} : { tipo: 'Receita', grupo: null }), ...(!r.pessoa_id && d.pessoa_id ? { pessoa_id: d.pessoa_id } : {}) }); // o anexo escolhido vira receita; a que estava sem pessoa fica com a da nota
 async function ligarRec(d, r) {
   const m = mudaRec(d, r); if (Object.keys(m).length) await ok(sb.from('receitas').update(m).eq('id', r.id).select().single());
   await ok(sb.from('despesas').update({ receita_id: r.id }).eq('id', d.id).select().single()); await atualizar();
 }
-const achaDoc = l => l.length > 3 ? '<div class="linha"><input type="search" data-acha placeholder="Procurar: vacina, médico, R101…" aria-label="Procurar na lista" style="flex:1;min-width:0"></div>' : '';
+const achaDoc = (l, ex = 'vacina, médico, R101…') => l.length > 3 ? `<div class="linha"><input type="search" data-acha placeholder="Procurar: ${ex}" aria-label="Procurar na lista" style="flex:1;min-width:0"></div>` : '';
 const textoDoc = r => norm([codRec(r), r.tipo, fmtData(r.data_emissao), quem(r), r.itens, r.profissional, r.registro, r.observacoes].filter(Boolean).join(' '));
 const itemDoc = (r, d) => `<div class="item" data-texto="${esc(textoDoc(r))}">${mini(r.arquivo, codRec(r))}<div class="c"><b>${codRec(r)} · ${esc(r.tipo)}</b> ${r.pessoa_id && d.pessoa_id && r.pessoa_id !== d.pessoa_id ? '<span class="tag warn">Outra pessoa</span>' : ''}<small>${r.data_emissao ? fmtData(r.data_emissao) : 'sem data'} · ${esc(quem(r) || 'sem pessoa')}</small><small>${esc((r.itens || r.profissional || 'sem descrição').slice(0, 90))}</small></div><div class="a"><button class="btn small primary" data-usa="${r.id}">É esta</button></div></div>`;
 // ---------- miniaturas: só baixa o que apareceu na tela, dois por vez, e guarda na memória até fechar a página ----------
@@ -418,10 +419,51 @@ function escolherRec(d) {
         if (r.pendencias.length || r.pessoa_id !== d.pessoa_id) abrirForm('receitas', r, {}, null, true); toast(r.pendencias.length ? 'Ligada. Agora confira os dados da receita.' : 'Receita e nota ligadas.'); }); b.disabled = false; } });
   const miniaturas = verMiniaturas(dlg);
 }
+// ---------- o caminho inverso: da receita para a nota ----------
+const notaDe = r => ({ receita_id: r.id, pessoa_id: r.pessoa_id, categoria: r.tipo === 'Requisição' ? 'Exame laboratorial' : 'Medicamento', descricao: (r.itens || '').split('\n')[0].slice(0, 80) });
+const rotDaNota = d => [codNota(d), d.descricao.slice(0, 50), fmtData(d.data_despesa) || 'sem data', quem(d) || 'sem pessoa', d.valor && fmtR$(d.valor)].filter(Boolean).join(' · ');
+const textoNota = d => norm([rotDaNota(d), d.descricao, d.categoria, d.fornecedor, d.comprovante_numero, String(d.valor ?? '').replace('.', ','), d.situacao, d.observacoes].filter(Boolean).join(' '));
+function itemNota(d, r) {
+  const esta = d.receita_id === r.id, x = !esta && D.receitas.find(y => y.id === d.receita_id);
+  return `<div class="item" data-texto="${esc(textoNota(d))}">${mini(d.comprovante_arquivo, codNota(d))}<div class="c"><b>${codNota(d)} · ${esc(d.descricao)}</b> ${x ? `<span class="tag">Já com a ${codRec(x)}</span> ` : ''}${d.situacao === 'A enviar' ? '' : `<span class="tag">${esc(d.situacao)}</span> `}${r.pessoa_id && d.pessoa_id && r.pessoa_id !== d.pessoa_id ? '<span class="tag warn">Outra pessoa</span>' : ''}<small>${fmtData(d.data_despesa) || 'sem data'} · ${esc(quem(d) || 'sem pessoa')}${d.valor ? ' · ' + fmtR$(d.valor) : ''}</small><small>${esc([d.categoria, d.fornecedor, d.comprovante_numero && 'nº ' + d.comprovante_numero].filter(Boolean).join(' · '))}</small></div><div class="a">${esta ? `<button class="btn small" data-solta="${d.id}">Soltar</button>` : `<button class="btn small primary" data-nota="${d.id}">É esta</button>`}</div></div>`;
+}
+const anexosPara = r => porPeso(D.receitas.filter(a => meu(a) && !naoAnexo(a) && a.arquivo && !notasDe(a).length).map(a => { const [p, dias] = pesoPar({ ...notaDe(r), pessoa_id: a.pessoa_id, data_despesa: a.data_emissao }, r); return [[p + (pareceNota(a) ? 0 : 10), dias], a]; }));
+async function sairDeReceitas(r, ent, c, novo) { // o mesmo documento passa para Despesas ou Exames: entra lá primeiro e só então sai daqui
+  const x = await gravou(sb.from(ent).insert({ ...novo, [c]: r.arquivo, visibilidade: r.visibilidade }).select().single(), ent, c, r.arquivo);
+  try { await apagou('receitas', r.id); } catch (e) { if (!e.incerto) await sb.from(ent).delete().eq('id', x.id); throw e; } return x; // não deixa o documento nos dois lugares; na dúvida, deixa
+}
+async function anexoViraNota(a, r) {
+  await carregar(); if (agora('receitas', a)?.arquivo !== a.arquivo || !agora('receitas', r)) throw mudou(); const n = notaDe(r);
+  return sairDeReceitas(a, 'despesas', 'comprovante_arquivo', { ...n, ...notaNova(n, a.arquivo, a), descricao: n.descricao.trim() || a.itens || 'Nota fiscal' });
+}
+function escolherNotaDe(r) {
+  const ja = notasDe(r), html = anexos => { const l = anexos ? anexosPara(r) : ordemNota(r); return achaDoc(l, anexos ? undefined : 'remédio, farmácia, valor, N12…') + l.map(x => anexos ? itemDoc(x, r) : itemNota(x, r)).join('') || vazio(anexos ? 'Nenhum anexo com arquivo.' : 'Nenhuma nota lançada sem receita. Use “+ Foto ou PDF novo”.'); };
+  const dlg = janela(ja.length ? 'Notas desta receita' : 'Qual é a nota desta receita?', `<p style="margin:0 0 8px"><b>${esc(tituloRec(r) || r.tipo)}</b><small style="display:block;color:var(--muted)">${codRec(r)} · ${esc(r.tipo)} · ${fmtData(r.data_emissao) || 'sem data'}${quem(r) ? ' · ' + esc(quem(r)) : ''}</small></p>
+    ${ja.map(d => itemNota(d, r)).join('')}<div class="linha"${ja.length ? ' style="margin-top:12px"' : ''}>${ver(r.arquivo, rotRec(r))}<button class="btn small" data-anx>Procurar nos Anexos</button><button class="btn small" data-nova>+ Foto ou PDF novo</button></div><p class="dica">${ja.length ? 'Para somar ou trocar, escolha outra abaixo. ' : ''}Clique na imagem para ampliar.</p><div id="listaNota">${html(false)}</div>`,
+    async (b, _, fim) => { const s = b.dataset;
+      if (s.ver) return abrirArquivo(s.ver); if ('nova' in s) { fim(); return abrirForm('despesas', null, notaDe(r)); }
+      if ('anx' in s) { const a = s.anx !== '1'; s.anx = a ? '1' : ''; b.textContent = a ? 'Voltar às notas' : 'Procurar nos Anexos'; $('#listaNota', dlg).innerHTML = (a ? '<p class="dica">O anexo escolhido passa a ser a nota e sai da aba Anexos.</p>' : '') + html(a); return miniaturas(); }
+      const d = D.despesas.find(x => x.id === +(s.nota || s.solta)), outra = s.nota && D.receitas.find(x => x.id === d?.receita_id), a = s.usa && D.receitas.find(x => x.id === +s.usa); if (!d && !a) return;
+      if (outra && !await confirmar('Passar a nota para esta receita?', `A ${codNota(d)} está com a ${codRec(outra)}${notasDe(outra).length === 1 && outra.ressarcir ? ', que volta a esperar a nota' : ''}. Ela passa para a ${codRec(r)}.`, 'Passar')) return;
+      b.disabled = true; await tentar(async () => {
+        if (s.solta) { await ok(sb.from('despesas').update({ receita_id: null }).eq('id', d.id).select().single()); await atualizar(); fim(); toast(`${codNota(d)} ficou sem receita.`); const x = agora('receitas', r); if (x) escolherNotaDe(x); return; }
+        const guardar = a && dirPadrao && await autorizar(dirPadrao), n = a ? await anexoViraNota(a, r) : d; if (a) await atualizar(); else await ligarRec(d, r); fim();
+        const saiu = guardar ? await acertarCodigos([[codigoDoArq({ ent: 'receitas', r: a, c: 'arquivo' }), a.arquivo]]) : '', x = agora('despesas', n); if (x && (a || difPessoa(x))) abrirForm('despesas', x, {}, null, !!a); // pessoas diferentes: a ficha da nota mostra como acertar
+        toast((a ? 'Guardada e ligada. Confira o número, a data e o valor.' : 'Receita e nota ligadas.') + saiu); }); b.disabled = false; });
+  const miniaturas = verMiniaturas(dlg);
+}
+function sugestoesNota() { // receita → a nota lançada que mais combina; cada nota só é sugerida para a receita mais provável dela
+  const m = new Map(); for (const d of D.despesas) { const s = sugestaoDe(d), a = s && m.get(s.r.id); if (s && (!a || s.iguais > a.iguais || s.iguais === a.iguais && s.dias < a.dias)) m.set(s.r.id, { ...s, d }); } return m;
+}
+function parDaReceita(r, s) { // as notas desta receita, na linha dela
+  if (!meu(r) || !naoAnexo(r)) return ''; const ns = notasDe(r), falta = esperaNota(r); if (!ns.length && !falta && !r.uso_continuo && !pedeNota(r.tipo)) return '';
+  return `<div class="linha" style="margin:6px 0">${ns.length ? `<span class="tag ok">${ns.length > 4 ? plural(ns.length, 'nota', 'notas') : (ns.length > 1 ? 'Notas ' : 'Nota ') + ns.map(codNota).join(', ')} ✓</span>` : falta ? '<span class="tag warn">Falta a nota</span>' : ''}<button class="btn small${falta ? ' primary' : ''}" data-notasde="${r.id}">${ns.length ? 'Outra nota' : 'Informar nota'}</button></div>`
+    + (falta && s ? `<div class="linha" style="margin:6px 0"><small>Pode ser a ${esc(rotDaNota(s.d))} (${comoSugere(s)}).</small>${ver(s.d.comprovante_arquivo, rotNota(s.d))}<button class="btn small" data-ligar="${s.d.id}|${r.id}">Ligar</button></div>` : '');
+}
 // ---------- informar ou trocar o arquivo da nota ----------
 const nomeNota = d => rotNota(d) === 'Ver nota' ? 'nota' : 'documento';
 const PARECE_NOTA = /\bnotas?\b|\bnfs?e?\b|\bnfc\b|danfe|cupom|fiscal|recibo/;
-const anexosNota = d => { const l = ordemRec(d, D.receitas.filter(r => meu(r) && !naoAnexo(r) && r.arquivo && !notasDe(r).length)), p = r => PARECE_NOTA.test(norm(r.itens).replace(/[^a-z0-9]+/g, ' ')); return [...l.filter(p), ...l.filter(r => !p(r))]; };
+const pareceNota = a => PARECE_NOTA.test(norm(a.itens).replace(/[^a-z0-9]+/g, ' ')), anexosNota = d => { const l = ordemRec(d, D.receitas.filter(r => meu(r) && !naoAnexo(r) && r.arquivo && !notasDe(r).length)); return [...l.filter(pareceNota), ...l.filter(r => !pareceNota(r))]; };
 const notaNova = (d, arquivo, anexo) => ({ comprovante_arquivo: arquivo, comprovante_tipo: d.comprovante_tipo || (copart(d) ? null : 'Nota fiscal'), cpf_ok: false, exclusiva_ok: false, servico_ok: false, // documento novo: conferir de novo
   ...(anexo ? { data_despesa: d.data_despesa || anexo.data_emissao || null, pessoa_id: d.pessoa_id || anexo.pessoa_id || null, observacoes: [d.observacoes, 'Documento veio de Anexos: ' + [anexo.itens, anexo.observacoes].filter(Boolean).join(' · ')].filter(Boolean).join('\n') } : {}) });
 async function porNota(d, arquivo, anexo) { // nada se perde: a nota anterior vai para Anexos antes de a nova entrar, para continuar achável se a conexão cair no meio. Devolve esse anexo
@@ -464,7 +506,7 @@ function parDaNota(d) { // as duas metades do conjunto no cartão da despesa
   return `<div class="linha" style="margin:6px 0 0">${d.receita_id ? `<span class="tag ok">Receita ${r ? codRec(r) : ''} ✓</span>` : precisaRec(d) ? falta('Falta a receita') : ''}${d.comprovante_arquivo ? '<span class="tag ok">Nota ✓</span>' : falta('Falta a nota')}${cobra && podeRec(d) ? `<button class="btn small${precisaRec(d) && !d.receita_id ? ' primary' : ''}" data-escrec="${d.id}">${d.receita_id ? 'Trocar receita' : precisaRec(d) ? 'Informar receita' : 'Informar guia'}</button>` : ''}${cobra && r && meu(r) && r.pendencias.length ? `<button class="btn small primary" data-abrir="receitas:${r.id}">Completar receita</button>` : ''}${cobra ? `<button class="btn small${d.comprovante_arquivo ? '' : ' primary'}" data-escnota="${d.id}">${d.comprovante_arquivo ? 'Trocar' : 'Informar'} ${nomeNota(d)}</button>` : ''}</div>`
     + (s ? `<div class="linha" style="margin:6px 0 0"><small>Pode ser a ${esc(rotReceita(s.r))} (${comoSugere(s)}).</small>${ver(s.r.arquivo, 'Ver receita')}<button class="btn small" data-ligar="${d.id}|${s.r.id}">Ligar</button></div>` : '') + (cobra ? acertaPessoa(d) : '');
 }
-const comPend = () => pedidas().filter(d => d.pendencias.length);
+const comPend = () => pedidas().filter(d => d.pendencias.length), totalPend = () => comPend().length + semNota().length; // um número só na aba, no Início e em Ressarcimento: a receita sem nota também é pendência; a pendência da receita que já tem nota aparece na nota
 const semDespesa = () => D.agenda.filter(a => meu(a) && a.situacao !== 'Cancelado' && a.tipo !== 'Outro' && new Date(a.inicio) < new Date() && isoLocal(new Date(a.inicio)) >= '2026-10-01' && !D.despesas.some(d => d.agenda_id === a.id));
 const CATEG = { Consulta: 'Consulta médica', Retorno: 'Consulta médica', Psicoterapia: 'Psicoterapia', Exame: 'Exame laboratorial', Vacina: 'Vacina', Procedimento: 'Procedimento ambulatorial' };
 // ---------- atalhos da tela inicial ----------
@@ -473,7 +515,7 @@ const ATALHOS = {
   tomar: ['Tomar remédio', '<path d="m10.5 20.5 10-10a5 5 0 0 0-7-7l-10 10a5 5 0 0 0 7 7z"/><path d="m8.5 8.5 7 7"/>', () => ir('remedios'), () => dosesHoje().filter(x => !x.d && cuido(x.m)).length],
   compromisso: ['Marcar consulta', '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M3 9h18M8 2v4M16 2v4M12 12v6M9 15h6"/>', () => novo('agenda')],
   despesa: ['Lançar despesa', '<path d="M5 3v18l2.5-1.5L10 21l2-1.5L14 21l2.5-1.5L19 21V3l-2.5 1.5L14 3l-2 1.5L10 3 7.5 4.5z"/><path d="M9 9h6M9 13h6"/>', () => novo('despesas')],
-  pendencias: ['Ver pendências', '<path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17v.01"/>', () => ir('ressarcimento', { sub: 'despesas', filtro: 'pend' }), () => comPend().length],
+  pendencias: ['Ver pendências', '<path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17v.01"/>', () => ir('ressarcimento', { sub: 'despesas', filtro: 'pend' }), () => totalPend()],
   medicao: ['Anotar medição', '<path d="M3 12h4l3-7 4 14 3-7h4"/>', () => novo('medicoes')],
   exame: ['Guardar exame', '<path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-9V3M7.5 15h9"/>', () => novo('exames')],
   receita: ['Guardar receita', '<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 2h6v4H9zM9 11h6M9 15h4"/>', () => novo('receitas')],
@@ -524,7 +566,7 @@ function abrirAtalhos() {
 }
 function desenhar() {
   if (!listaQuem().some(([k]) => k === V.quem)) V.quem = '';
-  const n = comPend().length + D.receitas.filter(r => meu(r) && naoAnexo(r) && r.pendencias.length).length, conv = convites().length;
+  const n = totalPend(), conv = convites().length;
   $('#abas').innerHTML = ABAS.map(([k, r]) => `<button data-aba="${k}" class="${k === aba && !V.busca ? 'on' : ''}"${k === aba && !V.busca ? ' aria-current="page"' : ''}>${r}${k === 'ressarcimento' && n ? `<span class="selo" title="Com pendência">${n}</span>` : ''}</button>`).join('');
   $('#btnCasal').textContent = casal() ? `Casal: ${nomePar()}` : conv ? 'Casal (convite)' : 'Casal';
   if (V.busca) { $('#tela').innerHTML = telaBusca(); return porMinis($('#tela')); }
@@ -566,9 +608,41 @@ function padronizarDescricoes() {
       if (!v.length) return toast('Marque pelo menos uma.'); if (v.some(x => !x.novo)) return toast('Há uma descrição em branco.');
       b.disabled = true; await tentar(async () => { try { for (const x of v) await ok(sb.from(x.ent).update({ [TIT[x.ent]]: x.novo }).eq('id', x.r.id).select().single()); fim(); toast(`${plural(v.length, 'descrição trocada', 'descrições trocadas')}.`); } finally { await atualizar(); } }); b.disabled = false; });
 }
+// ---------- tipo e nome: acerta, na própria lista, o que a leitura errou, com o mesmo arquivo ----------
+const TIPOS_DOC = ['Receita', 'Requisição', 'Laudo', ['exames', 'Exame (resultado)'], ['despesas', 'Nota ou recibo'], ['Anexo', 'Anexo (qualquer outro documento)']], descDoc = r => naoAnexo(r) ? linhaDoc(r) : (r.itens || '').trim().replace(/\s*[\r\n]+\s*/g, ' ');
+function textosDoc(r, tipo, desc) { // a descrição nova sem perder o que foi lido no documento: na receita e no pedido, entra antes do que foi prescrito (ou completa a linha); no laudo, é a linha "Laudo: ..."; nos outros, é o texto todo, e o resto vai para as observações
+  const t = desc.trim(), { itens, observacoes } = r; if (tipo === r.tipo && t === descDoc(r)) return { itens, observacoes };
+  const ls = (itens || '').split('\n').map(x => x.trim()).filter(x => x && !(r.tipo === 'Laudo' && ROT_LAUDO.test(x))), une = (...l) => l.filter(Boolean).join('\n') || null, lido = r.tipo === 'Laudo' ? une(...ls) : itens, falta = d => ls.filter(x => !d.includes(x));
+  if (tipo === 'Laudo') return { itens: t ? une('Laudo: ' + t, ...falta(t)) : lido, observacoes };
+  if (pedeNota(tipo)) return { itens: !t || t === linhaDoc({ tipo, itens: lido }) ? lido : une(t, ...falta(t)), observacoes };
+  const d = t || tituloRec(r), resto = r.tipo === tipo ? [] : falta(d); return { itens: d || null, observacoes: une(observacoes, resto.length && 'Estava escrito: ' + resto.join(' · ')) };
+}
+async function mudarDoc(r, v) { // v: { tipo, pessoa_id, data, desc }. Devolve [registro, tabela para onde foi, o que dizer da pasta]
+  const ent = ['exames', 'despesas'].includes(v.tipo) && v.tipo, guardar = r.arquivo && dirPadrao && await autorizar(dirPadrao), cod = codigoDoArq({ ent: 'receitas', r, c: 'arquivo' });
+  await carregar(); const x = agora('receitas', r); if (!x || x.arquivo !== r.arquivo || x.atualizado_em !== r.atualizado_em) throw mudou(); const ns = notasDe(x);
+  if (ns.length && (ent || v.tipo === 'Anexo')) throw new Error(`${ns.map(codNota).join(', ')} ${ns.length > 1 ? 'usam' : 'usa'} este documento como receita. Solte antes, em “Outra nota”.`);
+  const { itens, observacoes } = textosDoc(x, v.tipo, v.desc), pessoa_id = +v.pessoa_id || null, data = v.data || null, quemFez = [x.profissional, x.registro].filter(Boolean).join(' · ');
+  const y = ent === 'exames' ? await sairDeReceitas(x, ent, 'arquivo', { titulo: itens, tipo: IMAGEM.test(norm(itens)) ? 'Imagem' : 'Laboratorial', data, pessoa_id, profissional: x.profissional, observacoes })
+    : ent ? await sairDeReceitas(x, ent, 'comprovante_arquivo', { categoria: 'Medicamento', descricao: itens || 'Nota fiscal', data_despesa: data, pessoa_id, comprovante_tipo: 'Nota fiscal', observacoes: [observacoes, quemFez && 'Profissional: ' + quemFez].filter(Boolean).join('\n') || null })
+    : await ok(sb.from('receitas').update({ tipo: v.tipo, pessoa_id, data_emissao: data, itens, observacoes, ...(v.tipo === x.tipo ? {} : { grupo: null, ressarcir: pedeNota(v.tipo) }) }).eq('id', x.id).select().single());
+  await atualizar(); return [y, ent, guardar ? await acertarCodigos([[cod, x.arquivo, null, true]]) : ''];
+}
+function tipoENome(r) {
+  const campo = (n, rot, h, cls = 'f') => `<div class="${cls}"><label for="tn_${n}">${rot}</label>${h}</div>`, ext = /\.[a-z0-9]{2,5}$/i.exec(r.arquivo || '')?.[0] || '';
+  const d = janela('Tipo e nome', `<div class="linha">${mini(r.arquivo, codRec(r))}${ver(r.arquivo, 'Ver documento')}</div><form class="grid" autocomplete="off" novalidate>${campo('tipo', 'O que é', `<select id="tn_tipo" name="tipo">${optar(TIPOS_DOC, r.tipo)}</select>`)}
+    ${campo('pessoa_id', 'Para quem é', `<select id="tn_pessoa_id" name="pessoa_id">${optar([['', '— escolha —'], ...D.pessoas.filter(meu).map(p => [p.id, p.nome])], r.pessoa_id)}</select>`)}${campo('data', 'Data do documento', `<input id="tn_data" name="data" type="date" value="${esc(r.data_emissao || '')}">`)}
+    ${campo('desc', 'Descrição', `<input id="tn_desc" name="desc" maxlength="150" placeholder="Diga só o que é. Ex.: Ecografia do ombro" value="${esc(descDoc(r))}">`, 'f full')}</form><p class="dica" data-nome role="status"></p><div class="linha" style="margin:0"><span class="sp"></span><button class="btn primary" type="button" data-muda>Salvar</button></div>`, async (b, _, fim) => {
+      if (b.dataset.ver) return abrirArquivo(b.dataset.ver); if (!('muda' in b.dataset)) return; const v = ler();
+      if ($('[name=data]', f).validity.badInput || v.data && !/^(19|20)\d\d-/.test(v.data)) return toast('Data incompleta ou inválida.'); if (v.tipo === 'exames' && !(v.data && v.pessoa_id && v.desc.trim())) return toast('Para virar exame, informe a pessoa, a data e a descrição.');
+      b.disabled = true; await tentar(async () => { const [y, ent, saiu] = await mudarDoc(r, v), x = ent && agora(ent, y); fim(); if (x) abrirForm(ent, x, {}, null, true); toast((ent === 'exames' ? 'Passou para Exames. Confira a ficha.' : ent ? 'Passou para Despesas. Confira o número, a data e o valor.' : 'Salvo.') + saiu); }); b.disabled = false; });
+  const f = $('form', d), ler = () => Object.fromEntries(new FormData(f)), mostra = () => { const v = ler(), muda = v.tipo !== r.tipo, n = ['exames', 'despesas'].includes(v.tipo) ? '' : nomeDoReg('receitas', { ...r, tipo: v.tipo, grupo: muda ? null : r.grupo, pessoa_id: +v.pessoa_id || null, data_emissao: v.data, ...textosDoc(r, v.tipo, v.desc) });
+    $('[data-nome]', d).textContent = v.tipo === 'exames' ? 'Vai para a aba Exames, com o mesmo arquivo e um código novo (E).' : v.tipo === 'despesas' ? 'Vai para Despesas, com o mesmo arquivo e um código novo (N).'
+      : [muda && (v.tipo === 'Anexo' ? 'Vai para a aba Anexos.' : !naoAnexo(r) && 'Vai para Ressarcimento, em Receitas.'), muda && pedeNota(v.tipo) && !pedeNota(r.tipo) && 'Fica esperando a nota.', n ? `Nome do arquivo: ${n}${ext}` : 'Para formar o nome do arquivo, informe a data e a pessoa.'].filter(Boolean).join(' '); };
+  f.addEventListener('input', mostra); f.onsubmit = e => e.preventDefault(); mostra(); porMinis(d);
+}
 function listaReceitas(l, nada) {
-  return `<div class="painel">${l.map(r => `<div class="item">${meu(r) ? mini(r.arquivo, codRec(r)) : ''}<div class="c"><button class="abre" data-abrir="receitas:${r.id}">${esc((naoAnexo(r) ? tituloRec(r) : r.itens) || r.tipo)}</button> ${tagVis(r)} ${r.pendencias.length || !naoAnexo(r) ? '' : '<span class="tag ok">Completa</span>'}${meu(r) && !naoAnexo(r) ? ` <span class="tag">${codRec(r)}</span>` : ''}${meu(r) && naoAnexo(r) ? ` <span class="tag">${codRec(r)}</span>${notasDe(r).length ? ` <span class="tag ok">${plural(notasDe(r).length, 'nota', 'notas')} ✓</span>` : r.ressarcir ? ' <span class="tag warn">Falta a nota</span>' : ''}` : ''}${legenda('receitas', r, `${esc(r.tipo)} de ${fmtData(r.data_emissao) || 'data não informada'}${r.profissional ? ' · ' + esc(r.profissional) : ''}${quem(r) ? ' · ' + esc(quem(r)) : ''}`, esc(r.profissional || ''))}
-      ${r.valida_ate ? `<span class="tag ${r.valida_ate < hoje() ? '' : r.uso_continuo && diasAte(r.valida_ate) <= 30 ? 'warn' : 'info'}">${r.valida_ate < hoje() ? 'Não serve mais para novas compras' : 'Compre remédios até ' + fmtData(r.valida_ate)}</span>` : ''}${pd(r)}</div>${meu(r) ? `<div class="a">${verRec(r)}${editar('receitas', r)}${naoAnexo(r) && (r.ressarcir || r.uso_continuo) ? `<button class="btn small" data-notade="${r.id}">Lançar a nota</button>` : ''}${btExcluir('receitas', r)}</div>` : ''}</div>`).join('') || vazio(nada)}</div>`;
+  const sug = l.some(esperaNota) ? sugestoesNota() : new Map(); return `<div class="painel">${l.map(r => `<div class="item">${meu(r) ? mini(r.arquivo, codRec(r)) : ''}<div class="c"><button class="abre" data-abrir="receitas:${r.id}">${esc((naoAnexo(r) ? tituloRec(r) : r.itens) || r.tipo)}</button> ${tagVis(r)} ${r.pendencias.length || !naoAnexo(r) ? '' : '<span class="tag ok">Completa</span>'}${meu(r) ? ` <span class="tag">${codRec(r)}</span>` : ''}${legenda('receitas', r, `${esc(r.tipo)} de ${fmtData(r.data_emissao) || 'data não informada'}${r.profissional ? ' · ' + esc(r.profissional) : ''}${quem(r) ? ' · ' + esc(quem(r)) : ''}`, esc(r.profissional || ''))}${parDaReceita(r, sug.get(r.id))}
+      ${r.valida_ate ? `<span class="tag ${r.valida_ate < hoje() ? '' : r.uso_continuo && diasAte(r.valida_ate) <= 30 ? 'warn' : 'info'}">${r.valida_ate < hoje() ? 'Não serve mais para novas compras' : 'Compre remédios até ' + fmtData(r.valida_ate)}</span>` : ''}${pd(r)}</div>${meu(r) ? `<div class="a">${verRec(r)}${editar('receitas', r)}<button class="btn small" data-tipo="${r.id}">Tipo e nome</button>${btExcluir('receitas', r)}</div>` : ''}</div>`).join('') || vazio(nada)}</div>`;
 }
 // ---------- pesquisa ----------
 // procura em todos os campos de texto, sem diferenciar maiúscula nem acento; precisa ter todas as palavras
@@ -666,12 +740,13 @@ const TELAS = {
     if (V.sub === 'salus') return topo + telaSalus();
     if (V.sub === 'receitas') return topo + listaReceitas(D.receitas.filter(naoAnexo), 'Nenhuma receita cadastrada.');
     if (V.sub === 'resumo') return topo + resumoAno();
-    const F = { todas: () => 1, pend: d => pedidas().includes(d) && d.pendencias.length, prontas: d => pedidas().includes(d) && d.situacao === 'A enviar' && !d.pendencias.length, andam: d => ['Enviada', 'Devolvida', 'Aprovada'].includes((jaFoi(d) ? d.no_conjuge : d).situacao), pagas: d => (jaFoi(d) ? d.no_conjuge : d).situacao === 'Paga', semrec: d => precisaRec(d) && !d.receita_id && pedidas().includes(d), semnota: d => !d.comprovante_arquivo && pedidas().includes(d) }, nr = semNota(), todas = semCopias();
-    const q = k => todas.filter(F[k]).length, cor = { 'A enviar': '', Enviada: 'info', Devolvida: 'warn', Aprovada: 'ok', Paga: 'ok', Indeferida: 'warn', 'Não pedir': '' };
-    return topo + avisoPrazo() + chips([['todas', `Todas (${q('todas')})`], ['pend', `Com pendência (${q('pend')})`], ['prontas', `Prontas para enviar (${q('prontas')})`], ['andam', `No Salus (${q('andam')})`], ['pagas', `Pagas (${q('pagas')})`], ...(q('semrec') || V.filtro === 'semrec' ? [['semrec', `Falta receita (${q('semrec')})`]] : []), ...(q('semnota') + nr.length || V.filtro === 'semnota' ? [['semnota', `Falta nota (${q('semnota') + nr.length})`]] : [])], V.filtro, 'filtro')
+    const ped = new Set(pedidas()), pend = d => ped.has(d) && d.pendencias.length, semArq = d => !d.comprovante_arquivo, semR = d => precisaRec(d) && !d.receita_id, nr = semNota(), todas = semCopias(); // a receita que espera a nota entra junto com as despesas
+    const F = { todas: () => 1, pend, semnota: d => pend(d) && semArq(d), semrec: d => pend(d) && !semArq(d) && semR(d), outras: d => pend(d) && !semArq(d) && !semR(d), prontas: d => ped.has(d) && d.situacao === 'A enviar' && !d.pendencias.length, andam: d => ['Enviada', 'Devolvida', 'Aprovada'].includes((jaFoi(d) ? d.no_conjuge : d).situacao), pagas: d => (jaFoi(d) ? d.no_conjuge : d).situacao === 'Paga' }; // falta nota + falta receita + outras = com pendência
+    const comRec = k => ['todas', 'pend', 'semnota'].includes(k) ? nr : [], q = k => todas.filter(F[k]).length + comRec(k).length, rs = comRec(V.filtro), ds = todas.filter(F[V.filtro]), cor = { 'A enviar': '', Enviada: 'info', Devolvida: 'warn', Aprovada: 'ok', Paga: 'ok', Indeferida: 'warn', 'Não pedir': '' };
+    return topo + avisoPrazo() + chips([['todas', 'Todas'], ['pend', 'Com pendência'], ['semnota', 'Falta nota'], ['semrec', 'Falta receita'], ['outras', 'Outras pendências'], ['prontas', 'Prontas para enviar'], ['andam', 'No Salus'], ['pagas', 'Pagas']].filter(([k]) => !['semnota', 'semrec', 'outras'].includes(k) || q(k) || V.filtro === k).map(([k, r]) => [k, `${r} (${q(k)})`]), V.filtro, 'filtro')
       + btDesc() + (faltaCpf().length ? `<div class="linha"><button class="btn small" data-confcpf>Conferir CPF nos documentos (${faltaCpf().length})</button></div>` : '')
-      + (V.filtro === 'semnota' && nr.length ? '<h3 style="margin:0 0 8px">Receitas esperando a nota</h3>' + listaReceitas(nr, '') : '') + (V.filtro === 'semnota' && nr.length && !q('semnota') ? '' : `<div class="painel">${todas.filter(F[V.filtro]).map(d => { const foi = jaFoi(d), x = foi ? d.no_conjuge : d; return `<div class="item">${meu(d) ? mini(d.comprovante_arquivo, codNota(d)) : ''}<div class="c"><button class="abre" data-abrir="despesas:${d.id}">${esc(x.descricao)}</button> ${tagVis(d)}${meu(d) ? ` <span class="tag">${codNota(d)}</span>` : ''} ${foi ? '<span class="tag ok">Enviado ao Salus</span> ' : ''}${foi && x.situacao === 'Enviada' ? '' : `<span class="tag ${cor[x.situacao]}">${x.situacao}</span>`} ${!foi && d.situacao === 'A enviar' && !d.pendencias.length ? '<span class="tag ok">Completa</span>' : ''}
-        ${legenda('despesas', d, `${esc(d.categoria)} · ${fmtData(d.data_despesa) || 'sem data'}${quem(d) ? ' · ' + esc(quem(d)) : ''}${d.fornecedor ? ' · ' + esc(d.fornecedor) : ''}`, esc([d.categoria, d.fornecedor].filter(Boolean).join(' · ')))}${parDaNota(d)}${avisoMesma(d)}${foi ? '' : pd(d)}</div><div class="a"><b>${x.valor ? fmtR$(x.valor) : ''}</b>${meu(d) ? verDesp(d) + editar('despesas', foi ? { ...d, pendencias: [] } : d) + (!foi && d.situacao === 'A enviar' && d.pendencias.length ? `<button class="btn small" data-naodesp="${d.id}">Não é despesa</button>` : '') : ''}${meu(d) && !foi && ['A enviar', 'Devolvida'].includes(d.situacao) ? `<button class="btn small${d.pendencias.length ? '' : ' primary'}" data-enviada="${d.id}">Marcar como enviada</button>` : ''}${meu(d) ? btExcluir('despesas', d) : ''}</div></div>`; }).join('') || vazio('Nada por aqui.')}</div>`) + `
+      + (rs.length && ds.length ? `<h3 style="margin:0 0 8px">Despesas (${ds.length})</h3>` : '') + (rs.length && !ds.length ? '' : `<div class="painel">${ds.map(d => { const foi = jaFoi(d), x = foi ? d.no_conjuge : d; return `<div class="item">${meu(d) ? mini(d.comprovante_arquivo, codNota(d)) : ''}<div class="c"><button class="abre" data-abrir="despesas:${d.id}">${esc(x.descricao)}</button> ${tagVis(d)}${meu(d) ? ` <span class="tag">${codNota(d)}</span>` : ''} ${foi ? '<span class="tag ok">Enviado ao Salus</span> ' : ''}${foi && x.situacao === 'Enviada' ? '' : `<span class="tag ${cor[x.situacao]}">${x.situacao}</span>`} ${!foi && d.situacao === 'A enviar' && !d.pendencias.length ? '<span class="tag ok">Completa</span>' : ''}
+        ${legenda('despesas', d, `${esc(d.categoria)} · ${fmtData(d.data_despesa) || 'sem data'}${quem(d) ? ' · ' + esc(quem(d)) : ''}${d.fornecedor ? ' · ' + esc(d.fornecedor) : ''}`, esc([d.categoria, d.fornecedor].filter(Boolean).join(' · ')))}${parDaNota(d)}${avisoMesma(d)}${foi ? '' : pd(d)}</div><div class="a"><b>${x.valor ? fmtR$(x.valor) : ''}</b>${meu(d) ? verDesp(d) + editar('despesas', foi ? { ...d, pendencias: [] } : d) + (!foi && d.situacao === 'A enviar' && d.pendencias.length ? `<button class="btn small" data-naodesp="${d.id}">Não é despesa</button>` : '') : ''}${meu(d) && !foi && ['A enviar', 'Devolvida'].includes(d.situacao) ? `<button class="btn small${d.pendencias.length ? '' : ' primary'}" data-enviada="${d.id}">Marcar como enviada</button>` : ''}${meu(d) ? btExcluir('despesas', d) : ''}</div></div>`; }).join('') || vazio('Nada por aqui.')}</div>`) + (rs.length ? `<h3 style="margin:18px 0 8px">Receitas esperando a nota (${rs.length})</h3>${listaReceitas(rs, '')}` : '') + `
       ${V.filtro === 'prontas' ? '<p class="dica"><b>Ao pedir:</b> um pedido para cada nota, junto com a receita dela, mesmo que a receita já tenha ido em outro pedido. O mês da despesa é o mês da nota.</p>' : ''}<p class="dica">O pedido é feito por você em <a href="https://apps.tjrs.jus.br/salus" target="_blank" rel="noopener">apps.tjrs.jus.br/salus</a>, menu Solicitações, Despesas extraordinárias. Este site só confere e organiza os documentos.${lugarPadrao() ? ` Anexe a nota e a receita a partir da sua pasta padrão: <b style="overflow-wrap:anywhere">${esc(lugarPadrao())}</b>, subpasta ${SUBPASTAS.nota}.` : ''}</p>`;
   },
   fichas() {
@@ -837,7 +912,8 @@ document.addEventListener('click', e => {
   if (s.escnota) return escolherNota(D.despesas.find(x => x.id === +s.escnota));
   if (s.escrec) return escolherRec(D.despesas.find(x => x.id === +s.escrec));
   if (s.ligar) { const [d, r] = s.ligar.split('|'); b.disabled = true; return tentar(async () => { try { await ok(sb.from('despesas').update({ receita_id: +r }).eq('id', +d).select().single()); await atualizar(); toast('Receita e nota ligadas. Para trocar, abra a despesa.'); } finally { b.disabled = false; } }); }
-  if (s.notade) { const r = D.receitas.find(x => x.id === +s.notade); return abrirForm('despesas', null, { receita_id: r.id, pessoa_id: r.pessoa_id, categoria: r.tipo === 'Requisição' ? 'Exame laboratorial' : 'Medicamento', descricao: (r.itens || '').split('\n')[0].slice(0, 80) }); }
+  if (s.tipo) return tipoENome(D.receitas.find(x => x.id === +s.tipo));
+  if (s.notasde) return escolherNotaDe(D.receitas.find(x => x.id === +s.notasde));
   if ('confcpf' in s) return conferirCpfs();
   if ('descricoes' in s) return padronizarDescricoes();
   if (s.naodesp) return naoEhDespesa(D.despesas.find(x => x.id === +s.naodesp));
