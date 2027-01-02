@@ -352,7 +352,7 @@ function depoisDoTexto(d, x) {
 }
 
 // ---------- desprezar: a subpasta Lixeira, junto do arquivo, fica fora das próximas leituras ----------
-const LIXEIRA = 'Lixeira', naLixeira = o => /\/lixeira\//i.test(o), semLixeira = o => o.replace(/\/lixeira\/(?=[^\/]*$)/i, '/');
+const LIXEIRA = 'Lixeira', naLixeira = o => /\/lixeira\//i.test(o);
 const temPrefixo = n => /^desprezado\b/i.test(n), semPrefixo = o => o.replace(/(^|\/)desprezado\s*-?\s*(?=[^\/]*$)/i, '$1'); // jeito antigo, com o prefixo no nome: continua sendo pulado
 function desprezar(d, sim) { if (sim === !!d.desp) return; if (sim) { d.antes = d.tipo; d.tipo = 'Não lançar'; d.desp = true; } else { d.tipo = d.antes || ''; delete d.desp; delete d.antes; } }
 function paraLixeira() { // [arquivo, original que precisa continuar no lugar]; desprezado vai sem condição
@@ -535,7 +535,7 @@ async function lerEscolhidos(l, n) { // "Só para leitura" e navegadores sem aut
 
 // ---------- lista guardada neste navegador, para continuar depois de fechar ----------
 // por usuário: "lista" (o que foi lido e preenchido) e "arq|código" (o arquivo); some ao lançar, limpar ou sair
-let bancoLocal = null, listaPronta = false, esperaLista = 0;
+let bancoLocal = null, listaPronta = false, esperaLista = 0, listaLida = Promise.resolve();
 const local = async (modo, f) => {
   bancoLocal ??= new Promise((r, x) => { const p = indexedDB.open('saude-carga', 1); p.onupgradeneeded = () => p.result.createObjectStore('carga'); p.onsuccess = () => r(p.result); p.onerror = () => x(p.error); });
   const t = (await bancoLocal).transaction('carga', modo), q = f(t.objectStore('carga')); return new Promise((r, x) => { t.oncomplete = () => r(q?.result); t.onerror = t.onabort = () => x(t.error); });
@@ -557,7 +557,7 @@ async function recuperarLista() {
   try {
     const faixa = IDBKeyRange.bound(chave('arq|'), chave('arq|\uffff')), [g, ks, fs] = await Promise.all([local('readonly', s => s.get(chave('lista'))), local('readonly', s => s.getAllKeys(faixa)), local('readonly', s => s.getAll(faixa))]), arq = new Map(ks.map((k, i) => [k, fs[i]])), docs = [];
     for (const d of g?.docs || []) { const f = jaNoSite(d.h) ? null : arq.get(chave('arq|' + d.h)); if (f) docs.push({ ...d, c: { ...d.c, laboratorio: labGuardado(d.c?.laboratorio), _res: limparRes(d.c?._res) }, f }); }
-    CG.docs = docs; CG.fora = g?.fora || []; CG.nomes = g?.nomes || []; listaPronta = true; await limparArquivos();
+    if (!listaLida) return; CG.docs = docs; CG.fora = g?.fora || []; CG.nomes = g?.nomes || []; listaPronta = true; await limparArquivos();
   } catch (e) { console.warn(e); } // navegador sem armazenamento: a carga funciona, só não fica guardada
 }
 const esquecerLista = () => localStorage.removeItem('saude-pastas') ?? local('readwrite', s => s.delete(meusLocais())).catch(e => console.warn(e));
@@ -566,7 +566,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && esp
 
 // ---------- ler a pasta ----------
 const TIPOS_ARQ = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', heic: 'image/heic' };
-const jaNoSite = h => [...D.receitas, ...D.despesas, ...D.exames].some(r => [r.arquivo, r.comprovante_arquivo].some(a => a?.includes(h)));
+const jaNoSite = h => [...D.receitas, ...D.despesas, ...D.exames].some(r => meu(r) && [r.arquivo, r.comprovante_arquivo].some(a => a?.includes(h))); // só o meu: no casal, cada um é dono da sua cópia
 const andar = t => { CG.andando = t; const s = $('#cargaAnda'); if (t && s) s.textContent = t; else if (aba === 'carga') desenhar(); }; // enquanto anda, a tela mostra só o progresso
 const caminho = f => f.caminho || f.webkitRelativePath || f.name;
 const VARIOS = 3;
@@ -576,18 +576,25 @@ async function emFila(l, rotulo, faz) { // alguns por vez, com o tempo que falta
   diz(); await Promise.all(Array.from({ length: VARIOS }, async () => { while (i < l.length && !CG.parar) { await faz(l[i++]); feitos++; diz(); } })); luz?.release().catch(() => {}); return l.length - feitos;
 }
 async function lerPasta(lista, minha = () => true) { // soma ao que já está na lista: dá para escolher várias pastas, uma depois da outra. minha: diz se o arquivo é da pasta padrão; arquivo solto, escolhido um a um, entra sempre
-  if (CG.andando) return; const deFora = o => !!pastaDe(o) && !minha(o); if (!conjuges().length && [...lista].some(f => deFora(caminho(f)))) { desenhar(); return toast('Fora da sua pasta padrão, o site busca o ressarcimento do cônjuge. Antes, cadastre a ficha com o parentesco Cônjuge.'); }
+  if (CG.andando) return; if (!listaPronta && listaLida) { andar('Abrindo a lista guardada neste navegador'); const abriu = await Promise.race([listaLida.then(() => true), new Promise(r => setTimeout(r, 30000))]); CG.andando = ''; if (!listaPronta) listaLida = null; if (!abriu) avisaLocal('a lista guardada não abriu'); } // sem ela, o que já está na lista entraria de novo; se não abrir, segue sem ela até recarregar a página
+  const deFora = o => !!pastaDe(o) && !minha(o); if (!conjuges().length && [...lista].some(f => deFora(caminho(f)))) { desenhar(); return toast('Fora da sua pasta padrão, o site busca o ressarcimento do cônjuge. Antes, cadastre a ficha com o parentesco Cônjuge.'); }
   if ([...lista].some(f => !pastaDe(caminho(f)))) conferidos.delete(''); // arquivos soltos podem ter vindo de outro lugar
-  navigator.storage?.persist?.().catch(() => {}); let cheio = false; const naLista = () => CG.docs.filter(d => !d.outra).length; let antes = naLista(); const vistos = new Map(CG.docs.map(d => [d.h, d.onde])), tudo = [...lista].sort((a, b) => caminho(a).localeCompare(caminho(b))), l = tudo.filter(f => !naLixeira(caminho(f)));
+  andar('Abrindo a pasta'); navigator.storage?.persist?.().catch(() => {}); let cheio = false; const naLista = () => CG.docs.filter(d => !d.outra).length; let antes = naLista(); const tudo = [...lista].sort((a, b) => caminho(a).localeCompare(caminho(b))), l = tudo.filter(f => !naLixeira(caminho(f)));
   const lixo = tudo.filter(f => naLixeira(caminho(f))), raizes = new Set(l.map(f => pastaDe(caminho(f)))), min = o => o.normalize('NFC').toLowerCase(), vivos = new Set(l.map(f => min(caminho(f)))); CG.fora = CG.fora.filter(x => !pastaDe(x[0]) || !raizes.has(pastaDe(x[0]))); // esta pasta é conferida de novo
   CG.nomes = CG.nomes.filter(x => !raizes.has(pastaDe(x[0]))); const porNome = new Map(l.map(f => [min(caminho(f)), caminho(f)]));
   for (const f of lixo) if (f.name.toLowerCase() === ANOTACAO && f.size < 5e6) try { CG.nomes.push(...nomesAnteriores(await f.text(), caminho(f).split('/').slice(0, -2).join('/'), porNome)); } catch (e) { console.warn(e); }
   const chaveMd = o => semExt(o).normalize('NFC').toLowerCase(), donos = new Map(), mdDe = new Map(); let comMd = 0; // .md de mesmo nome vale no lugar da leitura do documento
   for (const o of new Set([...CG.docs.map(d => d.onde), ...l.filter(f => TIPOS_ARQ[f.name.split('.').pop().toLowerCase()]).map(caminho)])) donos.set(chaveMd(o), (donos.get(chaveMd(o)) || 0) + 1);
   for (const f of l) if (/\.md$/i.test(f.name) && donos.get(chaveMd(caminho(f))) === 1) mdDe.set(chaveMd(caminho(f)), f);
-  const soltos = new Set([...l.filter(f => temPrefixo(f.name)).map(f => min(semPrefixo(caminho(f)))), ...lixo.map(f => min(semLixeira(caminho(f)))).filter(o => !vivos.has(o))]); if (soltos.size) CG.docs = CG.docs.filter(d => !soltos.has(d.onde.normalize('NFC').toLowerCase())); let pulou = lixo.filter(f => TIPOS_ARQ[f.name.split('.').pop().toLowerCase()]).length;
+  const soltos = new Set(l.filter(f => temPrefixo(f.name)).map(f => min(semPrefixo(caminho(f))))), lidas = new Set(tudo.map(f => pastaDe(caminho(f)))), foram = new Set(); // foram: os que estão na Lixeira. Vale o conteúdo, e não o nome, porque pode haver lá um arquivo antigo com o mesmo nome
+  for (const d of CG.docs) if (lidas.has(pastaDe(d.onde)) && !vivos.has(min(d.onde))) for (const f of lixo) try { if (f.size === d.f.size && await codigoArq(f) === d.h) { foram.add(d); break; } } catch (e) { console.warn(e); }
+  CG.docs = CG.docs.filter(d => !foram.has(d) && !soltos.has(min(d.onde))); const vistos = new Map(CG.docs.map(d => [d.h, d.onde])); let pulou = lixo.filter(f => TIPOS_ARQ[f.name.split('.').pop().toLowerCase()]).length;
   for (const d of CG.docs) if (raizes.has(pastaDe(d.onde))) { if (!deFora(d.onde)) { if (d.outra) { trazer(d); delete d.visto; } } else if (!d.visto && !d.desp) separar(d); } antes = naLista(); // o que já estava na lista segue a mesma regra
-  const mds = [], faltam = await emFila(l, 'Lendo', async f => {
+  const tams = await tamanhosNoSite(), codigos = porCodigo(), peloNome = f => { const o = caminho(f), x = f.size && pastaDe(o) && !deFora(o) && TIPOS_ARQ[f.name.split('.').pop().toLowerCase()] && codigos.get(codigoNoNome(f.name)); return x && podeSer(f, x.p, tams) ? x.p : ''; }; // na pasta padrão, o código no começo do nome diz qual registro já guarda o arquivo
+  const mds = [], nossos = new Set(l.filter(peloNome)), achados = new Map(); let faltam = nossos.size && await emFila([...nossos], 'Conferindo', async f => {
+    const onde = caminho(f); try { const h = await codigoArq(f), p = peloNome(f), k = h + codigoNoNome(f.name), velho = achados.get(k); if (!registroDe(h) && !podeSer(f, p, tams, h)) return void nossos.delete(f); CG.docs = CG.docs.filter(d => d.h !== h && d.onde !== onde); if (velho) return void CG.fora.push([onde, 'repetido: igual a ' + velho, velho]); achados.set(k, onde); vistos.set(h, onde); CG.fora.push([onde, 'já lançado', undefined, registroDe(h) ? h : p, h]); } catch (e) { console.warn(e); CG.fora.push([onde, 'não consegui abrir']); }
+  }); const resto = l.filter(f => !nossos.has(f));
+  if (faltam) faltam += resto.length; else faltam = await emFila(resto, 'Lendo', async f => {
     const mime = TIPOS_ARQ[f.name.split('.').pop().toLowerCase()], onde = caminho(f);
     if (/^(\.|~\$|desktop\.ini|thumbs\.db|arquivos movidos\.txt$)/i.test(f.name)) return;
     if (temPrefixo(f.name)) { if (!/\.md$/i.test(f.name)) pulou++; return; }
@@ -597,7 +604,7 @@ async function lerPasta(lista, minha = () => true) { // soma ao que já está na
       const h = await codigoArq(f), dir = pastaDe(onde), velho = vistos.get(h), outro = velho && velho !== onde, lado = outro && !deFora(onde) && CG.docs.find(d => d.h === h && d.outra); // lado: tinha ficado de lado ao vir de fora, e agora está na pasta padrão ou foi escolhido um a um
       if (lado) { trazer(lado); guardarLista(); if (!dir) return; delete lado.visto; }
       if (outro && dir && (lado || pastaDe(velho) === dir && !vivos.has(min(velho)))) { trocouNome(h, velho, onde, new File([f], f.name, { type: mime })); vistos.set(h, onde); guardarLista(); return; }
-      if (velho) { if (outro && !await mesmoLugar(onde, velho)) CG.fora.push([onde, 'repetido: igual a ' + velho, velho]); return; } vistos.set(h, onde); if (jaNoSite(h)) return void CG.fora.push([onde, 'já lançado', undefined, h]); // a mesma pasta de novo continua de onde parou
+      if (velho) { if (outro && !await mesmoLugar(onde, velho)) CG.fora.push([onde, 'repetido: igual a ' + velho, velho]); return; } vistos.set(h, onde); const ja = await noSite(f, h, tams); if (ja) return void CG.fora.push([onde, 'já lançado', undefined, ja, h]); // a mesma pasta de novo continua de onde parou
       const arq = new File([f], f.name, { type: mime }), md = mdDe.get(chaveMd(onde)), pelo = md && await lerPeloMd(arq, onde, md), d = { f: arq, onde, h, ...pelo || await lerDocumento(arq, onde) }; if (pelo) comMd++; if (deFora(onde)) separar(d); CG.docs.push(d); guardarLista();
       if (!cheio) try { await guardarArquivo(d); } catch (e) { cheio = true; avisaLocal(e); }
     } catch (e) { console.warn(e); CG.fora.push([onde, 'não consegui abrir']); }
@@ -640,7 +647,7 @@ const CAMPOS_CARGA = {
 CAMPOS_CARGA.Anexo = [['grupo', 'Tipo do anexo', OPC_GRUPO], ['data', 'Data', 'date'], ['descricao', 'Descrição']];
 CAMPOS_CARGA.Laudo = CAMPOS_CARGA['Requisição'] = CAMPOS_CARGA.Receita;
 // a receita da nota pode estar no site ("site:id") ou ainda nesta lista ("lista:código do arquivo")
-const recNoSite = v => { const [o, k] = String(v || '').split(':'); return !k ? null : D.receitas.find(r => meu(r) && naoAnexo(r) && (o === 'site' ? r.id === +k : r.arquivo?.includes(k))) || null; };
+const recNoSite = v => { const [o, k] = String(v || '').split(':'), p = o === 'lista' && CG.fora.find(x => x[4] === k)?.[3] || k; return !k ? null : D.receitas.find(r => meu(r) && naoAnexo(r) && (o === 'site' ? r.id === +k : r.arquivo?.includes(p))) || null; };
 function paresDaCarga(d) { // [opções, sugestão]
   const l = [...CG.docs.filter(x => ['Receita', 'Requisição', 'Laudo'].includes(x.tipo) && !x.desp).map(x => ({ k: 'lista:' + x.h, nome: 'Nesta lista: ' + x.onde.split('/').at(-1), ...x.c, data_emissao: x.c.data })), ...minhasRec().map(r => ({ ...r, k: 'site:' + r.id, nome: rotReceita(r) }))];
   const s = sugerirRec(d.c, l); return [l.sort((a, b) => (b === s?.r) - (a === s?.r)).map(x => [x.k, (x === s?.r ? 'Sugerida: ' : '') + x.nome]), s];
@@ -777,22 +784,28 @@ const cruDoc = d => norm(semExt(d.onde.split('/').at(-1)).replace(/[_-]+/g, ' ')
 async function lancarDoc(d) {
   const desc = (ent, k, r) => { const v = String(d.c[k === 'itens' ? 'descricao' : k] ?? '').trim(); return norm(semSangue(v)) === cruDoc(d) ? descPadrao(ent, { ...r, [k]: v }) : v || null; };
   const c = d.c, n = v => String(v ?? '').trim() || null, receita_id = d.tipo === 'Despesa' && podeRec(c) ? recNoSite(c.receita)?.id ?? novasRec.get(String(c.receita || '').replace('lista:', '')) ?? null : null, pessoa_id = c.pessoa_id ? +c.pessoa_id : null, arq = await reduzirFoto(d.f); if (arq.size > 10485760) throw new Error('o arquivo passa de 10 MB');
+  const espera = d.tipo === 'Despesa' && podeRec(c) && !receita_id && CG.docs.find(x => 'lista:' + x.h === c.receita && ['Receita', 'Requisição', 'Laudo'].includes(x.tipo) && !x.desp); if (espera) throw new Error(`a receita escolhida para esta nota ainda não foi lançada (${espera.onde}). Lance as duas juntas`);
   const p = `${eu}/${d.h}.${arq.type === 'image/jpeg' ? 'jpg' : arq.type.split('/')[1]}`, st = sb.storage.from('documentos'); // o nome vem do conteúdo: assim o site reconhece o que já foi lançado
   await st.remove([p]); await ok(st.upload(p, arq, { contentType: arq.type }));
   try {
-    if (d.tipo === 'Despesa') await ok(sb.from('despesas').insert({ pessoa_id, categoria: c.categoria, descricao: desc('despesas', 'descricao', { pessoa_id, receita_id, categoria: c.categoria }), fornecedor: n(c.fornecedor), data_despesa: n(c.data), valor: lerNum(c.valor), comprovante_tipo: n(c.comprovante_tipo), comprovante_numero: n(c.comprovante_numero), comprovante_arquivo: p, receita_id, cpf_ok: conferirCpf(d.cpfs || [], pessoa_id).r === 'ok' }).select().single());
-    else if (d.tipo === 'Exame') { const rs = lerResultados(c._res), e = await ok(sb.from('exames').insert({ pessoa_id, titulo: desc('exames', 'titulo', { pessoa_id, laboratorio: n(c.laboratorio) }), tipo: c.tipo_exame || 'Outro', data: c.data, laboratorio: n(c.laboratorio), arquivo: p }).select().single());
-      if (rs.length) try { await ok(sb.from('exame_resultados').insert(rs.map(r => ({ ...r, exame_id: e.id })))); } catch (x) { await sb.from('exames').delete().eq('id', e.id); throw x; } }
-    else if (d.tipo === 'Anexo') await ok(sb.from('receitas').insert({ pessoa_id, tipo: 'Anexo', grupo: n(c.grupo), data_emissao: n(c.data), itens: desc('receitas', 'itens', { pessoa_id }), arquivo: p }).select().single());
-    else { const r = await ok(sb.from('receitas').insert({ pessoa_id, tipo: d.tipo, data_emissao: n(c.data), profissional: n(c.profissional), registro: n(c.registro), itens: n(c.itens), uso_continuo: !!c.uso_continuo, ressarcir: !!c.ressarcir, arquivo: p }).select().single()); novasRec.set(d.h, r.id); }
-  } catch (e) { await st.remove([p]); throw e; }
+    if (d.tipo === 'Despesa') await gravou(sb.from('despesas').insert({ pessoa_id, categoria: c.categoria, descricao: desc('despesas', 'descricao', { pessoa_id, receita_id, categoria: c.categoria }), fornecedor: n(c.fornecedor), data_despesa: n(c.data), valor: lerNum(c.valor), comprovante_tipo: n(c.comprovante_tipo), comprovante_numero: n(c.comprovante_numero), comprovante_arquivo: p, receita_id, cpf_ok: conferirCpf(d.cpfs || [], pessoa_id).r === 'ok' }).select().single(), 'despesas', 'comprovante_arquivo', p);
+    else if (d.tipo === 'Exame') { const rs = lerResultados(c._res), e = await gravou(sb.from('exames').insert({ pessoa_id, titulo: desc('exames', 'titulo', { pessoa_id, laboratorio: n(c.laboratorio) }), tipo: c.tipo_exame || 'Outro', data: c.data, laboratorio: n(c.laboratorio), arquivo: p }).select().single(), 'exames', 'arquivo', p);
+      if (rs.length) try { await ok(sb.from('exame_resultados').insert(rs.map(r => ({ ...r, exame_id: e.id })))); } catch (x) { x.incerto = !!(await sb.from('exames').delete().eq('id', e.id)).error; throw x; } }
+    else if (d.tipo === 'Anexo') await gravou(sb.from('receitas').insert({ pessoa_id, tipo: 'Anexo', grupo: n(c.grupo), data_emissao: n(c.data), itens: desc('receitas', 'itens', { pessoa_id }), arquivo: p }).select().single(), 'receitas', 'arquivo', p);
+    else { const r = await gravou(sb.from('receitas').insert({ pessoa_id, tipo: d.tipo, data_emissao: n(c.data), profissional: n(c.profissional), registro: n(c.registro), itens: n(c.itens), uso_continuo: !!c.uso_continuo, ressarcir: !!c.ressarcir, arquivo: p }).select().single(), 'receitas', 'arquivo', p); novasRec.set(d.h, r.id); }
+  } catch (e) { if (!e.incerto) await st.remove([p]); throw e; }
+}
+async function completar(d, ja) { // já estava no site: a receita ainda serve para ligar as notas desta vez, e o exame que ficou sem os resultados, porque a conexão caiu no meio, os recebe
+  const [ent, r] = registroDe(ja), rs = ent === 'exames' && d.tipo === 'Exame' && !D.resultados.some(x => x.exame_id === r.id) ? lerResultados(d.c._res) : [];
+  if (ent === 'receitas') novasRec.set(d.h, r.id); if (rs.length) await ok(sb.from('exame_resultados').insert(rs.map(x => ({ ...x, exame_id: r.id }))));
 }
 async function lancarTudo() {
   const l = [...prontos()].sort((a, b) => (a.tipo === 'Despesa') - (b.tipo === 'Despesa')); if (CG.andando || !await confirmar(`Lançar ${plural(l.length, 'documento', 'documentos')}?`, `${CG.filtro === 'todos' ? '' : `Só o filtro "${nomeFiltro()}". `}${CG.de || CG.ate ? `Datas${CG.de ? ' de ' + fmtData(CG.de) : ''}${CG.ate ? ' até ' + fmtData(CG.ate) : ''}. ` : ''}${tamanho(l)} no total. ` + 'Os arquivos serão guardados no site, visíveis só para você. O que faltar aparece como pendência.', 'Lançar')) return;
-  const mover = dirPadrao && await autorizar(dirPadrao); let feitos = 0; const falhas = [], prontas = new Set(); CG.parar = false;
-  for (const d of l) { if (CG.parar) break; andar(`Lançando ${feitos + falhas.length + 1} de ${l.length}`); try { if (!jaNoSite(d.h)) await lancarDoc(d); feitos++; prontas.add(d); } catch (e) { console.error(e); falhas.push(`${d.onde}: ${explicar(e)}`); } }
-  prontas.forEach(d => { if (pastaDe(d.onde)) CG.fora.push([d.onde, 'já lançado', undefined, d.h]); }); CG.docs = CG.docs.filter(d => !prontas.has(d)); CG.andando = ''; await gravarLista(); await limparArquivos(); await tentar(carregar); desenhar(); toast(`${plural(feitos, 'lançado', 'lançados')}.${falhas.length ? ` ${plural(falhas.length, 'falhou', 'falharam')}.` : ''}`);
-  if (mover && prontas.size) { const so = new Set([...prontas].map(d => d.onde)), soltos = [...prontas].filter(d => !pastaDe(d.onde)); if (paraPadrao().some(([o]) => so.has(o))) await moverParaPadrao(so); if (soltos.length) toast(await guardarNovos(soltos.map(d => [d.h, { f: d.f }]))); }
+  const mover = dirPadrao && await autorizar(dirPadrao); andar('Conferindo com o site'); try { await carregar(); } catch (e) { andar(''); return toast(explicar(e)); } // depois de entrar na lista, pode ter sido lançado em outro aparelho ou pelo formulário
+  const tams = await tamanhosNoSite(), falhas = [], prontas = new Map(); let feitos = 0, tinha = 0; CG.parar = false; // prontas: documento → como achar o registro dele (registroDe)
+  for (const d of l) { if (CG.parar) break; andar(`Lançando ${prontas.size + falhas.length + 1} de ${l.length}`); try { const ja = await noSite(d.f, d.h, tams), impede = !ja && conferir(d)[0][0]; if (impede) throw new Error(impede); if (ja) { await completar(d, ja); tinha++; } else { await lancarDoc(d); feitos++; } prontas.set(d, ja || d.h); } catch (e) { console.error(e); falhas.push(`${d.onde}: ${explicar(e)}`); } }
+  prontas.forEach((r, d) => { if (pastaDe(d.onde)) CG.fora.push([d.onde, 'já lançado', undefined, r, d.h]); }); CG.docs = CG.docs.filter(d => !prontas.has(d)); CG.andando = ''; await gravarLista(); await limparArquivos(); await tentar(carregar); desenhar(); toast(`${plural(feitos, 'lançado', 'lançados')}.${tinha ? ` ${plural(tinha, 'já estava', 'já estavam')} no site.` : ''}${falhas.length ? ` ${plural(falhas.length, 'falhou', 'falharam')}.` : ''}`);
+  if (mover && prontas.size) { const so = new Set([...prontas.keys()].map(d => d.onde)), soltos = [...prontas.keys()].filter(d => !pastaDe(d.onde)); if (paraPadrao().some(([o]) => so.has(o))) await moverParaPadrao(so); if (soltos.length) toast(await guardarNovos(soltos.map(d => [prontas.get(d), { f: d.f }]))); }
   if (falhas.length) janela('Não foram lançados', `<ul>${falhas.map(x => `<li>${esc(x)}</li>`).join('')}</ul><p class="dica">Continuam na lista, para tentar de novo.</p>`);
 }
 $('#tela').addEventListener('input', e => { // guarda o que foi digitado e atualiza só o aviso, sem redesenhar a tela

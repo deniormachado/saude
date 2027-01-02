@@ -254,15 +254,15 @@ function abrirForm(ent, reg = null, preset = {}, aoSalvar, lerJa) { // lerJa: l�
     try {
       for (const [c, f] of novos) { const p = `${eu}/${crypto.randomUUID()}.${(f.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5)}`;
         await ok(sb.storage.from('documentos').upload(p, f, { contentType: f.type })); enviados.push(p); o[c] = p; }
-      salvo = await ok(reg ? sb.from(ent).update(o).eq('id', reg.id).select().single() : sb.from(ent).insert(o).select().single());
-    } catch (e) { if (enviados.length) await sb.storage.from('documentos').remove(enviados); throw e; }
-    if (velhos.length) await tirarArquivos(velhos.filter(p => soDele(ent, reg).includes(p)));
+      const c = novos[0]?.[0]; salvo = await gravou(reg ? sb.from(ent).update(o).eq('id', reg.id).select().single() : sb.from(ent).insert(o).select().single(), ent, c, o[c], reg?.id);
+    } catch (e) { if (enviados.length && !e.incerto) await sb.storage.from('documentos').remove(enviados); throw e; }
+    if (velhos.length) try { await carregar(); await tirarArquivos(velhos.filter(p => soDele(ent, reg).includes(p))); } catch (e) { console.warn(e); } // outro aparelho pode ter passado o arquivo antigo para outro registro: sem essa certeza, ele fica
     if (cpf !== null && cpf !== (reg ? cpfDe(reg.id) : '')) { const tem = D.cpfs.find(c => c.pessoa_id === salvo.id), t = sb.from('cpfs'); await ok(!cpf ? t.delete().eq('id', tem.id) : tem ? t.update({ cpf }).eq('id', tem.id) : t.insert({ pessoa_id: salvo.id, cpf })); localStorage.removeItem('saude-cpf-lidas'); }
     if (res) { // grava os novos antes de tirar os antigos, para não perder nada se a conexão cair
       const antigos = reg ? D.resultados.filter(r => r.exame_id === reg.id).map(r => r.id) : [];
       if (res.length) await ok(sb.from('exame_resultados').insert(res.map(r => ({ ...r, exame_id: salvo.id }))));
       if (antigos.length) await ok(sb.from('exame_resultados').delete().in('id', antigos)); }
-    await fechar(true); await atualizar(); const onde = guardar ? ' ' + await guardarNovos(vindos.map(([c, x]) => [o[c], x])) : '';
+    await fechar(true); await atualizar(); const saiu = guardar ? await acertarCodigos(vindos.filter(([c]) => reg?.[c]).map(([c, x]) => [codigoDoArq({ ent, r: reg, c }), '', x.f])) : '', onde = guardar ? ' ' + await guardarNovos(vindos.map(([c, x]) => [o[c], x])) + saiu : '';
     const n = E.view ? (D[ent].find(r => r.id === salvo.id)?.pendencias || []).length : 0;
     toast((n ? `Salvo com ${plural(n, 'pendência', 'pendências')}.` : 'Salvo.') + onde); aoSalvar?.(salvo); if (cpf || ent === 'despesas') conferirSozinho();
   }
@@ -277,10 +277,22 @@ function anexosDe(d) {
 async function naoEhDespesa(d) {
   if (!await confirmar('Não é despesa?', `"${d.descricao}" sai de Despesas e vai para Anexos, com o mesmo arquivo.`, 'Passar para Anexos')) return;
   await tentar(async () => {
-    const novos = await ok(sb.from('receitas').insert(anexosDe(d)).select());
-    try { await ok(sb.from('despesas').delete().eq('id', d.id)); } catch (e) { await sb.from('receitas').delete().in('id', novos.map(r => r.id)); throw e; } // não deixa o item nos dois lugares
-    await atualizar(); toast('Passou para Anexos.'); });
+    const guardar = dirPadrao && await autorizar(dirPadrao), novos = []; await carregar(); d = agora('despesas', d); if (!d) throw mudou();
+    try { for (const a of anexosDe(d)) novos.push(await gravou(sb.from('receitas').insert(a).select().single(), 'receitas', 'arquivo', a.arquivo)); await apagou('despesas', d.id); }
+    catch (e) { if (!e.incerto && novos.length) await sb.from('receitas').delete().in('id', novos.map(r => r.id)); throw e; } // não deixa o item nos dois lugares; na dúvida, deixa
+    await atualizar(); if (guardar) await acertarCodigos(['comprovante_arquivo', 'pagamento_arquivo'].filter(c => d[c]).map(c => [codigoDoArq({ ent: 'despesas', r: d, c }), d[c]])); toast('Passou para Anexos.'); });
 }
+// a resposta pode se perder depois de o banco gravar (troca de rede): antes de dar como perdido, procura o registro pelo arquivo. e.incerto: nem isso deu para saber, e o que depende dele não pode ser apagado
+async function gravou(pedido, ent, c, p, id) { // id: o registro que muda; sem ele, é um registro novo
+  const { data, error } = await pedido; if (!error) return data; if (!p) throw error;
+  const { data: l, error: x } = await sb.from(ent).select('*').eq(c, p), r = l?.find(r => id ? r.id === id : !D[ent].some(y => y.id === r.id)); if (r) return r; error.incerto = !!x; throw error;
+}
+async function apagou(ent, id) { // o mesmo cuidado ao apagar um registro
+  const { error } = await sb.from(ent).delete().eq('id', id); if (!error) return;
+  const { data: l, error: x } = await sb.from(ent).select('id').eq('id', id); if (!x && !l.length) return; error.incerto = !!x; throw error;
+}
+const agora = (ent, r) => D[ent].find(x => x.id === r.id), mudou = () => new Error('Mudou em outro aparelho. Feche esta janela e abra de novo.'); // agora: como o registro está depois de carregar() outra vez
+
 // ---------- excluir: na lista ou no formulário ----------
 const arquivosDe = (ent, r) => ENT[ent].campos.filter(k => k.t === 'file' && r[k.c]).map(k => r[k.c]);
 const soDele = (ent, r) => { const usados = new Set(['despesas', 'receitas', 'exames'].flatMap(e => D[e].filter(x => e !== ent || x.id !== r.id).flatMap(x => arquivosDe(e, x)))); return arquivosDe(ent, r).filter(p => !usados.has(p)); }; // o mesmo arquivo pode estar em outro registro: esse fica
@@ -297,8 +309,9 @@ function textoExcluir(ent, r) { // diz o que vai embora antes de perguntar
 }
 async function excluir(ent, r, antes) {
   const nome = ent === 'receitas' && !naoAnexo(r) ? 'anexo' : ENT[ent].nome; if (!await confirmar(`Excluir ${nome}?`, textoExcluir(ent, r))) return;
-  await tentar(async () => { const ns = ent === 'receitas' ? notasDe(r).map(d => d.id) : [], arqs = soDele(ent, r), liga = v => ok(sb.from('despesas').update({ receita_id: v }).in('id', ns));
-    if (ns.length) await liga(null); try { await ok(sb.from(ent).delete().eq('id', r.id)); } catch (e) { if (ns.length) await liga(r.id); throw e; }
+  await tentar(async () => { await carregar(); r = agora(ent, r); if (!r) { await antes?.(); desenhar(); return toast('Não está mais aqui: mudou em outro aparelho.'); } // com a tela atrasada, sairia o arquivo que já é de outro registro
+    const ns = ent === 'receitas' ? notasDe(r).map(d => d.id) : [], arqs = soDele(ent, r), liga = v => ok(sb.from('despesas').update({ receita_id: v }).in('id', ns));
+    if (ns.length) await liga(null); try { await apagou(ent, r.id); } catch (e) { if (ns.length) await liga(r.id); throw e; }
     await tirarArquivos(arqs); await antes?.(); await atualizar(); toast('Excluído.'); });
 }
 const btExcluir = (ent, r) => `<button class="btn small danger" data-excluir="${ent}:${r.id}">Excluir</button>`;
@@ -411,13 +424,15 @@ const PARECE_NOTA = /\bnotas?\b|\bnfs?e?\b|\bnfc\b|danfe|cupom|fiscal|recibo/;
 const anexosNota = d => { const l = ordemRec(d, D.receitas.filter(r => meu(r) && !naoAnexo(r) && r.arquivo && !notasDe(r).length)), p = r => PARECE_NOTA.test(norm(r.itens).replace(/[^a-z0-9]+/g, ' ')); return [...l.filter(p), ...l.filter(r => !p(r))]; };
 const notaNova = (d, arquivo, anexo) => ({ comprovante_arquivo: arquivo, comprovante_tipo: d.comprovante_tipo || (copart(d) ? null : 'Nota fiscal'), cpf_ok: false, exclusiva_ok: false, servico_ok: false, // documento novo: conferir de novo
   ...(anexo ? { data_despesa: d.data_despesa || anexo.data_emissao || null, pessoa_id: d.pessoa_id || anexo.pessoa_id || null, observacoes: [d.observacoes, 'Documento veio de Anexos: ' + [anexo.itens, anexo.observacoes].filter(Boolean).join(' · ')].filter(Boolean).join('\n') } : {}) });
-async function porNota(d, arquivo, anexo) { // nada se perde: a nota anterior vai para Anexos
-  const n = notaNova(d, arquivo, anexo), antes = Object.fromEntries(Object.keys(n).map(k => [k, d[k] ?? null])); let velha;
-  await ok(sb.from('despesas').update(n).eq('id', d.id).select().single());
+async function porNota(d, arquivo, anexo) { // nada se perde: a nota anterior vai para Anexos antes de a nova entrar, para continuar achável se a conexão cair no meio. Devolve esse anexo
+  await carregar(); d = agora('despesas', d); if (!d || anexo && agora('receitas', anexo)?.arquivo !== arquivo) throw mudou();
+  const n = notaNova(d, arquivo, anexo), antes = Object.fromEntries(Object.keys(n).map(k => [k, d[k] ?? null])), de = d.comprovante_arquivo;
+  const velha = de ? await gravou(sb.from('receitas').insert({ tipo: 'Anexo', pessoa_id: d.pessoa_id, visibilidade: d.visibilidade, data_emissao: d.data_despesa, itens: d.descricao + ', nota anterior', arquivo: de }).select().single(), 'receitas', 'arquivo', de) : null;
   try {
-    if (d.comprovante_arquivo) velha = await ok(sb.from('receitas').insert({ tipo: 'Anexo', pessoa_id: d.pessoa_id, visibilidade: d.visibilidade, data_emissao: d.data_despesa, itens: d.descricao + ', nota anterior', arquivo: d.comprovante_arquivo }).select().single());
-    if (anexo) await ok(sb.from('receitas').delete().eq('id', anexo.id));
-  } catch (e) { await sb.from('despesas').update(antes).eq('id', d.id); if (velha) await sb.from('receitas').delete().eq('id', velha.id); throw e; }
+    await gravou(sb.from('despesas').update(n).eq('id', d.id).select().single(), 'despesas', 'comprovante_arquivo', arquivo, d.id);
+    if (anexo) await apagou('receitas', anexo.id);
+  } catch (e) { if (!e.incerto && !(await sb.from('despesas').update(antes).eq('id', d.id)).error && velha) await sb.from('receitas').delete().eq('id', velha.id); throw e; } // a anterior só sai de Anexos depois de voltar para a despesa
+  return velha;
 }
 function escolherNota(d) {
   const n = nomeNota(d), l = anexosNota(d), troca = !!d.comprovante_arquivo, art = n === 'nota' ? 'a' : 'o';
@@ -426,13 +441,13 @@ function escolherNota(d) {
     <p class="dica">${troca ? `${art.toUpperCase()} ${n} atual vai para Anexos; nada é apagado. ` : ''}Ou escolha entre os Anexos abaixo: o escolhido sai de lá e fica nesta despesa.</p><div>${achaDoc(l) + l.map(r => itemDoc(r, d)).join('') || vazio('Nenhum anexo com arquivo.')}</div>`,
     async (b, _, fim) => { const s = b.dataset; if (s.ver) return abrirArquivo(s.ver);
       if ('pega' in s) { inp.toggleAttribute('capture', false); if (s.pega) inp.setAttribute('capture', 'environment'); return inp.click(); }
-      if (s.usa) { const a = l.find(r => r.id === +s.usa); b.disabled = true; await tentar(async () => { await porNota(d, a.arquivo, a); await pronto(fim); }); b.disabled = false; } });
-  const inp = $('input[type=file]', dlg), pronto = async (fim, novo) => { fim(); await atualizar(); const onde = novo ? ' ' + await guardarNovos([novo]) : '', x = D.despesas.find(y => y.id === d.id); if (x) abrirForm('despesas', x, {}, null, true); toast('Guardado. Confira o número, a data e o valor.' + onde); };
+      if (s.usa) { const a = l.find(r => r.id === +s.usa); b.disabled = true; await tentar(async () => { const guardar = dirPadrao && await autorizar(dirPadrao), velha = await porNota(d, a.arquivo, a); await pronto(fim, null, guardar ? [velha && [codNota(d), velha.arquivo], [codigoDoArq({ ent: 'receitas', r: a, c: 'arquivo' }), a.arquivo]].filter(Boolean) : []); }); b.disabled = false; } });
+  const inp = $('input[type=file]', dlg), pronto = async (fim, novo, nomes) => { fim(); await atualizar(); const saiu = await acertarCodigos(nomes), onde = (novo ? ' ' + await guardarNovos([novo]) : '') + saiu, x = D.despesas.find(y => y.id === d.id); if (x) abrirForm('despesas', x, {}, null, true); toast('Guardado. Confira o número, a data e o valor.' + onde); };
   let indo = false; pegarComOrigem(inp); inp.onchange = e => { const org = origemDe(inp, e); const f0 = inp.files[0]; if (!f0 || indo) return; indo = true; tentar(async () => { try {
     const f = await reduzirFoto(f0); if (f.size > 10485760) throw new Error('O arquivo passa de 10 MB.'); if (!/^(application\/pdf|image\/(jpeg|png|webp|heic))$/.test(f.type)) throw new Error('Use uma foto ou um PDF.');
     const guardar = await liberarOrigens([org]), p = `${eu}/${crypto.randomUUID()}.${(f.name.split('.').pop() || 'bin').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5)}`; await ok(sb.storage.from('documentos').upload(p, f, { contentType: f.type }));
-    try { await porNota(d, p); } catch (e) { await sb.storage.from('documentos').remove([p]); throw e; }
-    await pronto(() => { dlg.close(); dlg.remove(); }, guardar && [p, org]); } finally { indo = false; inp.value = ''; } }); };
+    let velha; try { velha = await porNota(d, p); } catch (e) { if (!e.incerto) await sb.storage.from('documentos').remove([p]); throw e; }
+    await pronto(() => { dlg.close(); dlg.remove(); }, guardar && [p, org], guardar && velha ? [[codNota(d), velha.arquivo, org.f]] : []); } finally { indo = false; inp.value = ''; } }); };
   verMiniaturas(dlg);
 }
 // receita e nota de pessoas diferentes: um clique acerta a que está errada
@@ -852,7 +867,7 @@ async function iniciar(session) {
     const u = (await ok(sb.from('usuarios_autorizados').select('*').eq('email', email)))[0]; if (!u) { $('#semEmail').textContent = email; return mostrar('telaSemAcesso'); }
     admin = u.admin; await carregar(); const nome = u.nome || email.split('@')[0];
     if (!D.perfis.some(p => p.id === eu)) { await ok(sb.from('perfis').insert({ nome })); if (!D.pessoas.some(meu)) await ok(sb.from('pessoas').insert({ nome, parentesco: 'Eu' })); await carregar(); }
-    $('#quem').textContent = D.perfis.find(p => p.id === eu)?.nome || nome; $('#btnUsuarios').classList.toggle('hidden', !admin); await Promise.race([recuperarLista(), new Promise(r => setTimeout(r, 3000))]); mostrar('telaApp'); desenhar();
+    $('#quem').textContent = D.perfis.find(p => p.id === eu)?.nome || nome; $('#btnUsuarios').classList.toggle('hidden', !admin); let aberta = false; listaLida = recuperarLista().then(() => { if (aberta) rel(); }); await Promise.race([listaLida, new Promise(r => setTimeout(r, 3000))]); mostrar('telaApp'); desenhar(); aberta = true; // a lista guardada que demora a abrir aparece depois, e a busca espera por ela (lerPasta)
     let espera; const rel = () => { clearTimeout(espera); espera = setTimeout(recarrega, 300); }; // vários avisos seguidos viram uma atualização só
     const recarrega = () => { if (!$('dialog[open]') && !CG.andando) tentar(async () => { await carregar(); if (!document.activeElement?.matches('#tela :is(input,textarea,select)')) desenhar(); }); }; // não redesenha enquanto a pessoa digita
     ['agenda', 'casais', 'medicamentos', 'doses'].reduce((c, table) => c.on('postgres_changes', { event: '*', schema: 'public', table }, rel), sb.channel('casal')).subscribe();

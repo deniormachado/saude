@@ -80,9 +80,11 @@ const codFim = (ent, r) => codigoDe(ent, r).split(' ').at(-1);
 function nomeParaGuardar(h, original) { // o nome padrão ou, se falta tipo, data ou pessoa, o código e o nome que o arquivo tinha
   const x = registroDe(h); if (!x) return semExt(original); const [ent, r, c] = x, orig = limpaNome(semExt(original)), cod = codFim(ent, r); return (nomeDoReg(ent, r) || (norm(orig).startsWith(norm(cod) + ' ') ? orig : `${cod} - ${orig}`)) + (c === 'pagamento_arquivo' ? ' (pagamento)' : '');
 }
-async function moverUm(o, sub, h) {
-  const [d, a] = await acharArq(o), f = await a.getFile(); if (await dirPadrao.resolve(a)) return; if (await codigoArq(f) !== h) throw new Error('o arquivo mudou depois de lançado');
-  const md = await mdDoPar(d, a.name), [dir, t] = await gravarNaPadrao(sub, nomeParaGuardar(h, a.name), f), lugar = `${dirPadrao.name}/${sub}/${t}`; await anotarMovido(o, lugar + extDe(f.name)); await d.removeEntry(a.name);
+async function moverUm(o, sub, r, h = r) { // r: como achar o registro (registroDe); h: o código do conteúdo
+  const [d, a] = await acharArq(o), f = await a.getFile(); if (await dirPadrao.resolve(a)) return; if (await codigoArq(f) !== h) throw new Error('o arquivo mudou depois de lançado'); await levarPara(d, a, f, o, sub, r);
+}
+async function levarPara(d, a, f, o, sub, r) { // da pasta d para a subpasta da padrão, com o nome do registro
+  const md = await mdDoPar(d, a.name), [dir, t] = await gravarNaPadrao(sub, nomeParaGuardar(r, a.name), f), lugar = `${dirPadrao.name}/${sub}/${t}`; if (mesmo(o, lugar + extDe(f.name))) return; await anotarMovido(o, lugar + extDe(f.name)); await d.removeEntry(a.name);
   if (await levarMd(d, md, dir, t)) await anotarMovido([...o.split('/').slice(0, -1), md].join('/'), lugar + '.md');
 }
 async function liberarPastas(nomes) { // devolve as que ficaram sem autorização
@@ -104,17 +106,21 @@ async function semAcesso(comando) { if (await confirmar('O site ficou sem acesso
 async function moverParaPadrao(so) { // so: apenas os que acabaram de ser lançados
   if (CG.andando) return; if (!await autorizar(dirPadrao)) return toast('Sem a autorização da pasta padrão, nada foi movido.');
   const lista = () => paraPadrao().filter(([o]) => !so || so.has(o)), pula = await liberarPastas(lista().map(([o]) => pastaDe(o))), l = lista().filter(([o]) => !pula.has(pastaDe(o))); if (!l.length) { desenhar(); return toast(pula.size ? 'Nada foi movido.' : 'Os arquivos já estão na pasta padrão.'); }
-  const fim = await umPorUm(l, 'Movendo', async ([o, sub]) => { await moverUm(o, sub, CG.fora.find(x => x[0] === o && x[1] === 'já lançado')[3]); CG.fora = CG.fora.filter(x => x[0] !== o); }, 'Não foram movidos'); toast(`${plural(fim(), 'arquivo movido', 'arquivos movidos')} para a pasta padrão.`);
+  const fim = await umPorUm(l, 'Movendo', async ([o, sub]) => { const x = CG.fora.find(x => x[0] === o && x[1] === 'já lançado'); await moverUm(o, sub, x[3], x[4]); CG.fora = CG.fora.filter(x => x[0] !== o); }, 'Não foram movidos'); toast(`${plural(fim(), 'arquivo movido', 'arquivos movidos')} para a pasta padrão.`);
 }
 
 // ---------- Lixeira e nomes: na própria pasta do arquivo ----------
+const saiuDe = o => { CG.docs = CG.docs.filter(x => x.onde !== o); CG.fora = CG.fora.filter(x => x[0] !== o); };
+async function porNaLixeira(d, a, f, o) {
+  const md = await mdDoPar(d, a.name), lx = await d.getDirectoryHandle(LIXEIRA, { create: true }), t = await gravarLivre(lx, semExt(a.name), f); await d.removeEntry(a.name); saiuDe(o); await levarMd(d, md, lx, t);
+}
 async function moverParaLixeira() {
   const l0 = paraLixeira(); if (CG.andando || !await confirmar(`Mover ${plural(l0.length, 'arquivo', 'arquivos')} para a ${LIXEIRA}?`, `Cada um vai para a subpasta "${LIXEIRA}" da pasta onde está. Nada é apagado de vez: para voltar atrás, tire o arquivo de lá.`, 'Mover')) return;
   const pula = await liberarPastas(l0.flat().filter(Boolean).map(pastaDe)), l = l0.filter(x => !x.some(o => o && pula.has(pastaDe(o)))); if (!l.length) return semAcesso(copiarComando);
   const fim = await umPorUm(l, 'Movendo', async ([o, orig]) => {
     const [d, a] = await acharArq(o), f = await a.getFile(), doc = CG.docs.find(x => x.onde === o); if (doc && await codigoArq(f) !== doc.h) throw new Error('o arquivo mudou depois de lido');
     if (orig) { if (await mesmoLugar(o, orig)) throw new Error('ficou no lugar, porque é o próprio original, visto por outra pasta'); let g; try { g = await (await acharArq(orig))[1].getFile(); } catch { throw new Error('ficou no lugar, porque não achei o original'); } if (!doc && await codigoArq(g) !== await codigoArq(f)) throw new Error('ficou no lugar, porque não é mais igual ao original'); }
-    const md = await mdDoPar(d, a.name), lx = await d.getDirectoryHandle(LIXEIRA, { create: true }), t = await gravarLivre(lx, semExt(a.name), f); await d.removeEntry(a.name); CG.docs = CG.docs.filter(x => x.onde !== o); CG.fora = CG.fora.filter(x => x[0] !== o); await levarMd(d, md, lx, t);
+    await porNaLixeira(d, a, f, o);
   }, 'Não foram para a ' + LIXEIRA); toast(`${plural(fim(), 'arquivo movido', 'arquivos movidos')} para a ${LIXEIRA}.`);
 }
 function mudouNome(de, para, f) { // a lista acompanha o nome, sem precisar adicionar a pasta de novo
@@ -151,27 +157,66 @@ async function liberarOrigens(l) { // antes de enviar, enquanto o clique ainda v
 }
 async function guardarNovos(l) { // [endereço no site, origem]; devolve o que dizer
   const diz = []; for (const [p, { h, f }] of l) try {
-    if (h && await dirPadrao.resolve(h)) continue; const sub = subpastaDe(p); if (!sub) continue; const [, t] = await gravarNaPadrao(sub, nomeParaGuardar(p, f.name), f); await anotarMovido(f.name, `${dirPadrao.name}/${sub}/${t}${extDe(f.name).toLowerCase()}`);
+    const dentro = h && await dirPadrao.resolve(h), sub = subpastaDe(p); if (!sub) continue;
+    if (dentro) { if (!porCodigo().has(codigoNoNome(f.name))) { f.caminho = [dirPadrao.name, ...dentro].join('/'); await acertarNome(f, p); diz.push('O arquivo ganhou o nome padrão.'); } continue; } // já estava na pasta padrão: sem o código no nome, voltaria como novo
+    const [, t] = await gravarNaPadrao(sub, nomeParaGuardar(p, f.name), f); await anotarMovido(f.name, `${dirPadrao.name}/${sub}/${t}${extDe(f.name).toLowerCase()}`);
     const tira = h?.remove && await temLicenca(h) && await codigoArq(await h.getFile()) === await codigoArq(f); if (tira) await h.remove(); diz.push(`Arquivo ${tira ? 'movido' : 'copiado'} para ${dirPadrao.name}, ${sub}.`);
   } catch (e) { console.warn(e); diz.push('Não consegui pôr o arquivo na pasta padrão.'); } return [...new Set(diz)].join(' ');
 }
 
 // ---------- o que está no site e não está na pasta padrão (lançado pelo celular, por exemplo) ----------
 const comArquivo = () => [['despesas', 'comprovante_arquivo'], ['despesas', 'pagamento_arquivo'], ['exames', 'arquivo'], ['receitas', 'arquivo']].flatMap(([ent, c]) => D[ent].filter(r => meu(r) && r[c]).map(r => ({ ent, r, c, p: r[c] })));
-function temPeloNome(x, nomes) { // o último código do começo do nome é o do próprio arquivo: em "R05 N12", a nota
-  return nomes.some(n => { const [a, ...resto] = semExt(n).split(' - '); return resto.length && a.split(' ').at(-1) === codFim(x.ent, x.r) && / \(pagamento\)( \(\d+\))?$/.test(semExt(n)) === (x.c === 'pagamento_arquivo'); });
+const PAGTO = ' (pagamento)', umCodigo = c => c.replace(/^A(?=\d)/, 'R'); // receita e anexo são o mesmo cadastro: quando um vira o outro, o número continua
+const codigoDoArq = ({ ent, r, c }) => umCodigo(codFim(ent, r)) + (c === 'pagamento_arquivo' ? PAGTO : ''), porCodigo = () => new Map(comArquivo().map(x => [codigoDoArq(x), x]));
+function codigoNoNome(n) { // o último código do começo do nome é o do próprio arquivo: em "R05 N12", a nota
+  const t = semExt(n), [a, ...resto] = t.split(' - '); return resto.length ? umCodigo(a.split(' ').at(-1)) + (/ \(pagamento\)( \(\d+\))?$/.test(t) ? PAGTO : '') : '';
+}
+const temPeloNome = (x, nomes) => nomes.some(n => codigoNoNome(n) === codigoDoArq(x));
+const ehDoc = f => !naLixeira(f.caminho) && !!TIPOS_ARQ[extDe(f.name).slice(1).toLowerCase()], ehPdf = n => /\.pdf$/i.test(n);
+const daCarga = p => /\/[0-9a-f]{40}\./.test(p); // a Carga inicial põe no endereço o código do conteúdo; o formulário, não
+function podeSer(f, p, tams, h) { // f pode ser o que está no site em p? h: o código do conteúdo de f, se já se sabe
+  const pdf = ehPdf(p), t = tams.get(p), igual = !t || t === f.size; if (ehPdf(f.name) !== pdf) return false;
+  return h && daCarga(p) ? p.includes(h) || !pdf && igual : !pdf || igual; // o PDF vai inteiro para o site; a foto é reduzida, e a que veio do formulário não dá para comparar
+}
+async function tamanhosNoSite() { // endereço → tamanho do que o usuário guardou no site; sem resposta, só não faz esta conferência
+  const m = new Map(); try { for (let de = 0, l = []; !de || l.length === 100; de += 100) { l = await ok(sb.storage.from('documentos').list(eu, { limit: 100, offset: de })); l.forEach(x => { if (x.metadata?.size) m.set(`${eu}/${x.name}`, +x.metadata.size); }); } } catch (e) { console.warn(e); } return m;
+}
+async function noSite(f, h, tams) { // como achar (registroDe) o registro que já guarda este documento, tenha o arquivo o nome que tiver. O da Carga inicial leva no nome o código do conteúdo; o do formulário, não: se o tamanho for igual, baixa e compara
+  if (registroDe(h)) return h; for (const [p, t] of tams) if (t === f.size && !daCarga(p) && registroDe(p)) try { if (await codigoArq(await ok(sb.storage.from('documentos').download(p))) === h) return p; } catch (e) { console.warn(e); } return '';
+}
+
+// ---------- o documento foi trocado: na pasta padrão, o arquivo antigo não pode ficar com o código do novo ----------
+const codigoDono = r => { const x = registroDe(r); return x ? codigoDoArq({ ent: x[0], r: x[1], c: x[2] }) : ''; };
+async function acertarNome(f, r) { // r: como achar o registro que guarda o arquivo agora; sem ele, o documento saiu do site, e o arquivo vai para a Lixeira
+  let d = dirPadrao; for (const x of f.caminho.split('/').slice(1, -1)) d = await d.getDirectoryHandle(x); const a = await d.getFileHandle(f.name);
+  if (r) { await levarPara(d, a, f, f.caminho, subpastaDe(r), r); saiuDe(f.caminho); } else await porNaLixeira(d, a, f, f.caminho); guardarLista();
+}
+async function acertarCodigos(l) { // ao trocar neste computador: [código, de quem é o antigo quando o conteúdo não diz (foto), arquivo novo]; devolve o que dizer
+  let foram = 0; if (l.length) try {
+    const arqs = []; await percorrer(dirPadrao, dirPadrao.name, (h, f) => { if (ehDoc(f) && l.some(([c]) => c === codigoNoNome(f.name))) arqs.push(f); }); const tams = arqs.length ? await tamanhosNoSite() : null;
+    for (const [c, reserva, novo] of l) for (const f of arqs.filter(f => codigoNoNome(f.name) === c)) { const h = await codigoArq(f); if (novo && await codigoArq(novo) === h) continue;
+      const r = await noSite(f, h, tams) || reserva, dono = r && codigoDono(r); if (dono !== c) { await acertarNome(f, dono ? r : ''); if (!dono) foram++; } }
+  } catch (e) { console.warn(e); } return foram ? ` O arquivo anterior foi para a ${LIXEIRA} da pasta.` : '';
+}
+async function trocado(f, h, tams, donos) { // a troca foi feita em outro aparelho: devolve como achar o registro certo, '' se o documento saiu do site, ou null se o nome está certo ou não há como saber
+  const c = codigoNoNome(f.name), x = donos.get(c); if (!/^[RNE]\d+( \(pagamento\))?$/.test(c) || x && (x.p.includes(h) || tams.get(x.p) === f.size)) return null;
+  const r = await noSite(f, h, tams), dono = r && codigoDono(r); return dono ? dono === c ? null : r : x && !podeSer(f, x.p, tams, h) ? '' : null;
 }
 async function baixarFaltam() {
-  if (CG.andando || !await autorizar(dirPadrao)) return; const arqs = []; andar('Olhando a pasta padrão'); try { await percorrer(dirPadrao, dirPadrao.name, (h, f) => { if (TIPOS_ARQ[extDe(f.name).slice(1).toLowerCase()] && !naLixeira(f.caminho)) arqs.push(f); }); } catch (e) { console.warn(e); CG.andando = ''; desenhar(); return toast('Não consegui ler a pasta padrão.'); }
-  const nomes = arqs.map(f => f.name), cods = new Set(), falta = [], erros = []; let l = comArquivo().filter(x => !temPeloNome(x, nomes)), parou = 0;
-  if (l.length) parou = await emFila(arqs, 'Conferindo', async f => { try { cods.add(await codigoArq(f)); } catch (e) { console.warn(e); erros.push(f.name); } });
-  l = l.filter(x => ![...cods].some(c => x.p.includes(c))); if (!parou) parou = await emFila(l, 'Comparando', async x => { try { const b = await ok(sb.storage.from('documentos').download(x.p)); if (!cods.has(await codigoArq(b))) falta.push({ ...x, b }); } catch (e) { console.warn(e); erros.push(codigoDe(x.ent, x.r)); } });
+  if (CG.andando || !await autorizar(dirPadrao)) return; const arqs = []; andar('Olhando a pasta padrão'); try { await percorrer(dirPadrao, dirPadrao.name, (h, f) => { if (ehDoc(f)) arqs.push(f); }); } catch (e) { console.warn(e); CG.andando = ''; desenhar(); return toast('Não consegui ler a pasta padrão.'); }
+  const cods = new Set(), falta = [], erros = [], tams = await tamanhosNoSite(), donos = porCodigo(), certos = new Map(); let parou = 0; // certos: arquivo que está com o código de outro documento → o registro dele (trocado)
+  const semNome = fora => { const nomes = arqs.filter(f => !fora(f)).map(f => f.name); return comArquivo().filter(x => !temPeloNome(x, nomes)); };
+  if (semNome(f => { const x = donos.get(codigoNoNome(f.name)); return x && !podeSer(f, x.p, tams); }).length) parou = await emFila(arqs, 'Conferindo', async f => { try { const h = await codigoArq(f); cods.add(h); const r = await trocado(f, h, tams, donos); if (r !== null) certos.set(f, r); } catch (e) { console.warn(e); erros.push(f.name); } });
+  for (const [f, r] of [...certos]) if (r && !donos.has(codigoNoNome(f.name)) && arqs.some(g => !certos.has(g) && codigoNoNome(g.name) === codigoDono(r))) certos.delete(f); // o código não é de nenhum registro meu, e o documento já está aqui com o nome certo: pode ser do cônjuge, e fica como está
+  const l = semNome(f => certos.has(f)).filter(x => ![...cods].some(c => x.p.includes(c))); if (!parou) parou = await emFila(l, 'Comparando', async x => { try { const b = await ok(sb.storage.from('documentos').download(x.p)); if (!cods.has(await codigoArq(b))) falta.push({ ...x, b }); } catch (e) { console.warn(e); erros.push(codigoDe(x.ent, x.r)); } });
   CG.andando = ''; desenhar(); if (parou) return toast('Parei. Nada foi gravado.'); const aviso = erros.length ? `<p class="dica">Não consegui conferir: ${esc(erros.slice(0, 5).join(', '))}${erros.length > 5 ? ` e mais ${erros.length - 5}` : ''}.</p>` : '';
-  if (!falta.length) return erros.length ? void janela('Pasta padrão', '<p style="margin-top:0">O que consegui conferir já está na pasta padrão.</p>' + aviso) : toast('Tudo o que está no site já está na pasta padrão.');
+  const acertos = [...certos].sort(([a], [b]) => donos.has(codigoNoNome(b.name)) - donos.has(codigoNoNome(a.name))); // primeiro o que está ocupando o código de outro
+  if (!falta.length && !acertos.length) return erros.length ? void janela('Pasta padrão', '<p style="margin-top:0">O que consegui conferir já está na pasta padrão.</p>' + aviso) : toast('Tudo o que está no site já está na pasta padrão.');
   const nome = x => nomeParaGuardar(x.p, (limpaNome(String(x.r[TIT[x.ent]] || '').split('\n')[0]).slice(0, 60).trim() || 'sem descrição') + extDe(x.p));
-  janela(`${plural(falta.length, 'arquivo do site não está', 'arquivos do site não estão')} na pasta padrão`, `<p style="margin-top:0">Os marcados são gravados em ${esc(dirPadrao.name)}. Foto reduzida ao enviar pode aparecer aqui mesmo que a original já esteja na pasta: nesse caso, desmarque.</p>${aviso}${falta.map((x, i) => `<div class="item"><input type="checkbox" data-f="${i}" checked aria-label="Gravar ${esc(nome(x))}"><div class="c"><span style="overflow-wrap:anywhere">${esc(nome(x) + extDe(x.p))}</span><small>${subpastaDe(x.p)}</small></div></div>`).join('')}<div class="linha"><span class="sp"></span><button class="btn primary" type="button" data-gravar>Gravar na pasta padrão</button></div>`, async (b, d, fim) => {
-    if (!('gravar' in b.dataset)) return; b.disabled = true; let n = 0, ruim = 0; for (const c of $$('[data-f]:checked', d)) { const x = falta[c.dataset.f]; try { await gravarNaPadrao(subpastaDe(x.p), nome(x), new File([x.b], 'x' + extDe(x.p), { type: x.b.type })); n++; } catch (e) { console.warn(e); ruim++; } }
-    fim(); toast(`${plural(n, 'arquivo gravado', 'arquivos gravados')} na pasta padrão.${ruim ? ` ${plural(ruim, 'falhou', 'falharam')}.` : ''}`); });
+  janela(falta.length ? `${plural(falta.length, 'arquivo do site não está', 'arquivos do site não estão')} na pasta padrão` : `${plural(acertos.length, 'arquivo', 'arquivos')} da pasta padrão para acertar`, `${falta.length ? `<p style="margin-top:0">Os marcados são gravados em ${esc(dirPadrao.name)}. Foto reduzida ao enviar pode aparecer aqui mesmo que a original já esteja na pasta: nesse caso, desmarque.</p>` : ''}${aviso}${falta.map((x, i) => `<div class="item"><input type="checkbox" data-f="${i}" checked aria-label="Gravar ${esc(nome(x))}"><div class="c"><span style="overflow-wrap:anywhere">${esc(nome(x) + extDe(x.p))}</span><small>${subpastaDe(x.p)}</small></div></div>`).join('')}${acertos.length ? `<p>Na pasta, com o código de outro documento, porque a troca foi feita em outro aparelho ou o arquivo foi mudado à mão. Os marcados são acertados:</p>${acertos.map(([f, r], i) => `<div class="item"><input type="checkbox" data-a="${i}" checked aria-label="Acertar ${esc(f.name)}"><div class="c"><span style="overflow-wrap:anywhere">${esc(f.name)}</span><small style="overflow-wrap:anywhere">${r ? `Passa a se chamar ${esc(nomeParaGuardar(r, f.name) + extDe(f.name))}` : `É diferente do que está no site: vai para a ${LIXEIRA} da pasta`}</small></div></div>`).join('')}` : ''}<div class="linha"><span class="sp"></span><button class="btn primary" type="button" data-gravar>${falta.length ? 'Gravar na pasta padrão' : 'Acertar'}</button></div>`, async (b, d, fim) => {
+    if (!('gravar' in b.dataset)) return; b.disabled = true; let n = 0, m = 0, ruim = 0; for (const c of $$('[data-a]:checked', d)) try { await acertarNome(...acertos[c.dataset.a]); m++; } catch (e) { console.warn(e); ruim++; }
+    for (const c of $$('[data-f]:checked', d)) { const x = falta[c.dataset.f]; try { await gravarNaPadrao(subpastaDe(x.p), nome(x), new File([x.b], 'x' + extDe(x.p), { type: x.b.type })); n++; } catch (e) { console.warn(e); ruim++; } }
+    fim(); toast([(n || !m) && `${plural(n, 'arquivo gravado', 'arquivos gravados')} na pasta padrão.`, m && `${plural(m, 'arquivo acertado', 'arquivos acertados')}.`, ruim && `${plural(ruim, 'falhou', 'falharam')}.`].filter(Boolean).join(' ')); });
 }
 function painelMover() { // a escolha da pasta e o “Baixar o que falta” ficam no painel das buscas
   const n = dirPadrao ? paraPadrao().length : 0; if (!n) return '';

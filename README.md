@@ -25,6 +25,7 @@ npm install --no-save @electric-sql/pglite
 node testes/regras.mjs     # regras do banco
 node testes/crianca.mjs    # criança no login de um dos pais
 node testes/funcoes.mjs    # leitura de documentos e cálculos
+node testes/fluxos.mjs     # lançar, trocar, excluir e mover, com a conexão ou a pasta falhando
 node testes/servidor.mjs
 ```
 
